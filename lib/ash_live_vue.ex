@@ -34,7 +34,7 @@ defmodule AshLiveVue do
       `use AshLiveVue, refused: t("...")` for every act that has none
     * `:add` - assigns -> inputs that the server fills in; the page neither sees nor sends them
     * `:show` - (result, assigns) -> the answer for the page, when the result itself is not one;
-      `{:error, error}` refuses
+      `{:error, error}` refuses; of a destroy, the result is the record that is gone
     * `:returns` - the type of the answer: `{type, constraints}` of Ash, or `{:ts, "Row[]", "@/lib/rows"}`
     * `:then` - (answer, socket) -> socket, for a navigation
     * `:instant` - the page shows an update or a destroy at once and takes it back on a refusal
@@ -209,7 +209,8 @@ defmodule AshLiveVue do
     end
 
     if Enum.all?(given, good?) do
-      {:halt, %{ok: true}, socket |> Phoenix.Component.assign(given) |> refresh(Keyword.keys(given))}
+      {:halt, %{ok: true},
+       socket |> Phoenix.Component.assign(given) |> refresh(Keyword.keys(given))}
     else
       {:halt, %{ok: false, code: "invalid", error: ""}, socket}
     end

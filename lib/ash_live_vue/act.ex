@@ -114,8 +114,10 @@ defmodule AshLiveVue.Act do
 
       :destroy ->
         with {:ok, record, input} <- record(resource, input, opts),
-             :ok <- record |> Ash.Changeset.for_destroy(name, input, opts) |> Ash.destroy(),
-             do: {:ok, nil}
+             changeset = Ash.Changeset.for_destroy(record, name, input, opts),
+             {:ok, gone} <- Ash.destroy(changeset, return_destroyed?: true),
+             # what is gone is told only when the screen asks for it
+             do: {:ok, if(act.opts[:show], do: gone)}
 
       :read ->
         resource |> Ash.Query.for_read(name, input, opts) |> Ash.read()
@@ -128,7 +130,9 @@ defmodule AshLiveVue.Act do
 
   defp record(resource, input, opts) do
     {id, input} = Map.pop(input, :id)
-    with {:ok, record} <- Ash.get(resource, id, Keyword.take(opts, [:actor])), do: {:ok, record, input}
+
+    with {:ok, record} <- Ash.get(resource, id, Keyword.take(opts, [:actor])),
+         do: {:ok, record, input}
   end
 
   ## answer
