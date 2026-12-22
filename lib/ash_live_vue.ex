@@ -76,6 +76,9 @@ defmodule AshLiveVue do
     * `:keep` - the old value stays on screen while another query takes its place
     * `:part` - (value, part) -> value, for an answer that comes in parts, as the text of an AI
     * `:stop` - `true`: the page may stop it, `stop("name", key)` of `useScreen`
+    * `:ask` - (socket, keys, options) -> socket: the page may start entries,
+      `ask("name", keys, options)`; `:ask_type` - the TypeScript of the options,
+      `:refused` - as of an act
     * `:runner` - see `AshLiveVue.Run`, also for entries of the application's own (`:ids`, `:next`)
 
   ## upload

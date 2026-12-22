@@ -22,12 +22,13 @@ type ActSpec = {
   partial?: boolean
   form: Form
 }
-export type ScreenSpec<A extends Acts, S extends object, R extends string = never> = {
+export type ScreenSpec<A extends Acts, S extends object, R extends string = never, Q extends object = object> = {
   name: string
   acts: { [K in keyof A]: ActSpec }
-  /** only types: the state, and the runs that the page may stop */
+  /** only types: the state, the runs that the page may stop, and ask for with which options */
   state?: S
   stops?: R
+  asks?: Q
 }
 
 type Options = { cancel?: AbortSignal; quiet?: boolean }
@@ -75,8 +76,8 @@ const failed = (e?: unknown): Refusal =>
  * `after`: what the page does with a success. An act kept over a lost connection or a reload is
  * answered to a page mounted anew, where nobody awaits the call any more; `after` runs there too.
  */
-export function useScreen<P extends object, A extends Acts, S extends object, R extends string = never>(
-  spec: ScreenSpec<A, S, R>,
+export function useScreen<P extends object, A extends Acts, S extends object, R extends string = never, Q extends object = object>(
+  spec: ScreenSpec<A, S, R, Q>,
   props: P,
   after: { [K in keyof A]?: (data: A[K]["data"], input: A[K]["input"]) => void } = {},
 ) {
@@ -287,6 +288,10 @@ export function useScreen<P extends object, A extends Acts, S extends object, R 
   const stop = (run: R, key?: string) =>
     push({ part: run, stop: key === undefined ? true : [key] }).catch(failed) as Promise<{ ok: boolean }>
 
+  /** Starts entries of a run that the screen declares with `:ask`; what comes is in its data. */
+  const ask = <K extends keyof Q & string>(run: K, keys: string[], options?: Q[K]) =>
+    push({ part: run, ask: keys, with: options ?? {} }).catch(failed) as Promise<{ ok: true } | Refusal>
+
   onMounted(() => {
     who = document.querySelector<HTMLMetaElement>('meta[name="ash-who"]')?.content || null
     // known from the page: the first act goes at once, a page that is left cannot send it later
@@ -304,7 +309,7 @@ export function useScreen<P extends object, A extends Acts, S extends object, R 
     for (const other of mounted) other()
   })
 
-  return { data, act, set, stop, error, pending }
+  return { data, act, set, stop, ask, error, pending }
 }
 
 /**

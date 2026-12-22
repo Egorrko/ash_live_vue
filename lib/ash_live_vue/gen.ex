@@ -42,7 +42,9 @@ defmodule AshLiveVue.Gen do
 
   defp calls?(module) do
     %{acts: acts, state: state} = screen = module.__ash_screen__()
-    acts != [] or state != [] or stops(module, screen.parts) != []
+
+    acts != [] or state != [] or stops(module, screen.parts) != [] or
+      asks(module, screen.parts) != []
   end
 
   # the runs that the page may stop
@@ -57,6 +59,14 @@ defmodule AshLiveVue.Gen do
 
       to_string(name)
     end
+  end
+
+  # the runs that the page may ask for, with the type of the options
+  defp asks(module, parts) do
+    for {AshLiveVue.Run, name} <- parts,
+        opts = module.__ash_part__(name),
+        opts[:ask],
+        do: {name, opts[:ask_type]}
   end
 
   defp runtime do
@@ -81,19 +91,27 @@ defmodule AshLiveVue.Gen do
     acts = for a <- acts, do: module.__ash_act__(to_string(a))
     Enum.each(acts, &Act.check!/1)
     stops = stops(module, parts)
-    may_stop = if stops == [], do: "", else: ", " <> Enum.map_join(stops, " | ", &inspect/1)
+    asks = asks(module, parts)
+
+    may =
+      case {stops, asks} do
+        {[], []} -> ""
+        {_, []} -> ", " <> stops_type(stops)
+        _ -> ", #{stops_type(stops)}, #{asks_type(asks)}"
+      end
+
     var = String.replace(name, ~r/^[A-Z]/, &String.downcase/1)
 
     text = """
     #{@head}// The acts of #{inspect(module)}.
     import type { ScreenSpec } from "./screen"
-    #{imports(Enum.map(acts, & &1.opts[:returns]) ++ Enum.map(state, &elem(module.__ash_state__(&1), 1)[:type]))}
+    #{imports(Enum.map(acts, & &1.opts[:returns]) ++ Enum.map(state, &elem(module.__ash_state__(&1), 1)[:type]) ++ Keyword.values(asks))}
     export type #{name}Acts = {
     #{Enum.map_join(acts, "\n", &act_type/1)}
     }
     export type #{name}State = #{state_type(module, state)}
 
-    export const #{var}: ScreenSpec<#{name}Acts, #{name}State#{may_stop}> = {
+    export const #{var}: ScreenSpec<#{name}Acts, #{name}State#{may}> = {
       name: #{inspect(name)},
       acts: {
     #{Enum.map_join(acts, "\n", &act_spec/1)}
@@ -102,6 +120,19 @@ defmodule AshLiveVue.Gen do
     """
 
     {dashed(name) <> ".ts", text}
+  end
+
+  defp stops_type([]), do: "never"
+  defp stops_type(stops), do: Enum.map_join(stops, " | ", &inspect/1)
+
+  defp asks_type(asks) do
+    fields =
+      Enum.map_join(asks, "; ", fn
+        {name, {:ts, type, _from}} -> "#{name}: #{type}"
+        {name, nil} -> "#{name}: Record<string, never>"
+      end)
+
+    "{ #{fields} }"
   end
 
   defp notifier!(resource) do

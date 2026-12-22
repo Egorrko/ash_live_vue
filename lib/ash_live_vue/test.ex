@@ -19,6 +19,10 @@ defmodule AshLiveVue.Test do
   def stop(view, run, key \\ nil),
     do: push(view, %{"part" => to_string(run), "stop" => if(key, do: [key], else: true)})
 
+  @doc "Asks for entries of a run (`:ask` of `run`) as the page does."
+  def ask(view, run, keys, options \\ %{}),
+    do: push(view, %{"part" => to_string(run), "ask" => keys, "with" => options})
+
   @doc "Takes the picked files of an upload off as the page does."
   def cancel(view, upload), do: push(view, %{"part" => to_string(upload), "cancel" => true})
 

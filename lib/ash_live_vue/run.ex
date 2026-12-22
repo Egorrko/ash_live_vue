@@ -26,6 +26,20 @@ defmodule AshLiveVue.Run do
   `stop: true` lets the page stop an entry: `stop("answer", key)`. A stop that has to be saved is
   an act too, with `stop/3` or `drop/3` in its `:then`.
 
+  ## What the page asks for
+
+  `ask: f` lets the page start entries itself, with options: a tile scrolled into view, one read
+  past the cache, the next page of a result.
+
+      run :tiles, start, ask: &Tiles.asked/3, ask_type: {:ts, "TileAsk", "@/lib/tiles"}
+
+      await ask("tiles", [id], { offset: 200 })
+
+  `f` gets the socket, the keys and the options (string keys) and returns the socket, after
+  `rerun`, `put/3` or `start/3`; or `{:error, error}`, a refusal as of an act. Keys and options
+  come from the page: `f` checks them, and what a person may read is still decided where the query
+  starts. `:ask_type` is the TypeScript of the options, without it there are none.
+
   ## Entries of the application's own
 
   A result with pages, or made of several queries, is more than `%{status, value}`. With `:ids` and
@@ -43,7 +57,9 @@ defmodule AshLiveVue.Run do
 
   import Phoenix.Component, only: [assign: 3]
 
-  alias AshLiveVue.Kind
+  require Logger
+
+  alias AshLiveVue.{Act, Kind}
 
   @type event ::
           :running
@@ -112,8 +128,40 @@ defmodule AshLiveVue.Run do
     end
   end
 
+  def event(name, opts, %{"ask" => keys} = payload, socket) when is_list(keys) do
+    options = payload["with"] || %{}
+
+    cond do
+      opts[:ask] == nil ->
+        {%{ok: false, code: "forbidden", error: ""}, socket}
+
+      not (is_map(options) and Enum.all?(keys, &is_binary/1)) ->
+        {%{ok: false, code: "bad_event", error: ""}, socket}
+
+      true ->
+        asked(name, opts, Enum.uniq(keys), options, socket)
+    end
+  end
+
   def event(_name, _opts, _payload, socket),
     do: {%{ok: false, code: "bad_event", error: ""}, socket}
+
+  # as an act that raises: the screen lives, the page gets a refusal that says nothing of the cause
+  defp asked(name, opts, keys, options, socket) do
+    case opts[:ask].(socket, keys, options) do
+      {:error, error} -> {Act.refusal(%{opts: opts}, error), socket}
+      %Phoenix.LiveView.Socket{} = socket -> {%{ok: true}, socket}
+    end
+  rescue
+    error ->
+      Logger.error(
+        "ask of run #{inspect(name)} raised: " <>
+          Exception.format(:error, error, __STACKTRACE__),
+        crash_reason: {error, __STACKTRACE__}
+      )
+
+      {Act.refusal(%{opts: opts}, Act.unknown()), socket}
+  end
 
   @doc "Puts entries of the application's own (`key => entry`); the runs they no longer wait for are released."
   def put(socket, name, entries) do
