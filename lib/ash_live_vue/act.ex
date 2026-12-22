@@ -11,7 +11,8 @@ defmodule AshLiveVue.Act do
   def run(act, input, assigns, once \\ nil) do
     work = fn ->
       with {:ok, input} <- input(act, input),
-           {:ok, result} <- call(act, add(act, input, assigns), assigns[:current_user], once),
+           {:ok, input} <- add(act, input, assigns),
+           {:ok, result} <- call(act, input, assigns[:current_user], once),
            {:ok, shown} <- show(act, result, assigns) do
         {:ok, answer(act, shown), result}
       end
@@ -183,8 +184,14 @@ defmodule AshLiveVue.Act do
     end
   end
 
-  defp add(act, input, assigns),
-    do: if(f = act.opts[:add], do: Map.merge(input, f.(assigns)), else: input)
+  # nil: the screen has nothing to act on, its document is gone
+  defp add(%{opts: opts} = act, input, assigns) do
+    more = if f = opts[:add], do: f.(assigns), else: %{}
+
+    if more,
+      do: {:ok, Map.merge(input, more)},
+      else: {:error, Ash.Error.Query.NotFound.exception(resource: act.resource)}
+  end
 
   ## call
 

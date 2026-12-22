@@ -37,7 +37,8 @@ defmodule AshLiveVue do
 
     * `:refused` - the words for a refusal by a policy; read at each call, so `t("...")` fits;
       `use AshLiveVue, refused: t("...")` for every act that has none
-    * `:add` - assigns -> inputs that the server fills in; the page neither sees nor sends them
+    * `:add` - assigns -> inputs that the server fills in; the page neither sees nor sends them;
+      nil: the screen has nothing to act on, the act is refused as `gone`
     * `:read` - the read action that finds the record, when the primary one does not see it
       (an archived one)
     * `:show` - (result, assigns) -> the answer for the page, when the result itself is not one
@@ -449,7 +450,9 @@ defmodule AshLiveVue do
       case Upload.fill(act, socket) do
         {:ok, filled} ->
           {reply, touched} =
-            Notifier.watch(fn -> Act.run(filled, input, assigns, opts[:once] && params["once"]) end)
+            Notifier.watch(fn ->
+              Act.run(filled, input, assigns, opts[:once] && params["once"])
+            end)
 
           if reply.ok, do: Upload.take(socket, act)
           {result, reply} = Map.pop(reply, :result)

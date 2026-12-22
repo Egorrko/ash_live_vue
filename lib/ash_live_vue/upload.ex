@@ -55,7 +55,7 @@ defmodule AshLiveVue.Upload do
     do: {%{ok: false, code: "bad_event", error: ""}, socket}
 
   @doc "The file input of an upload, unseen: `pick()` of the page opens it."
-  attr :upload, :any, required: true
+  attr(:upload, :any, required: true)
 
   def input(assigns) do
     ~H"""
@@ -107,7 +107,9 @@ defmodule AshLiveVue.Upload do
 
   @doc false
   def take(socket, %{opts: opts}) do
-    for name <- opts[:files] || [], do: consume_uploaded_entries(socket, name, fn _, _ -> {:ok, nil} end)
+    for name <- opts[:files] || [],
+        do: consume_uploaded_entries(socket, name, fn _, _ -> {:ok, nil} end)
+
     :ok
   end
 

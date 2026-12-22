@@ -49,7 +49,11 @@ defmodule AshLiveVue.Gen do
   defp stops(module, parts) do
     for {AshLiveVue.Run, name} <- parts, opts = module.__ash_part__(name), opts[:stop] do
       if opts[:next] && not is_function(opts[:stop]),
-        do: raise(ArgumentError, "run #{inspect(name)} has :next: its :stop gives the stopped entry")
+        do:
+          raise(
+            ArgumentError,
+            "run #{inspect(name)} has :next: its :stop gives the stopped entry"
+          )
 
       to_string(name)
     end

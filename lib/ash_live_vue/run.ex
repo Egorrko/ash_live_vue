@@ -103,7 +103,9 @@ defmodule AshLiveVue.Run do
   def event(name, opts, %{"stop" => asked}, socket) when asked == true or is_list(asked) do
     if opts[:stop] do
       # the page knows a key as text
-      keys = for {key, _} <- Kind.kept(socket, name), asked == true or to_string(key) in asked, do: key
+      keys =
+        for {key, _} <- Kind.kept(socket, name), asked == true or to_string(key) in asked, do: key
+
       {%{ok: true}, stop(socket, name, keys)}
     else
       {%{ok: false, code: "forbidden", error: ""}, socket}
