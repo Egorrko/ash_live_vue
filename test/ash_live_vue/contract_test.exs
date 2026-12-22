@@ -26,9 +26,10 @@ defmodule AshLiveVue.ContractTest do
     def release(_), do: :ok
   end
 
-  defmodule ListScreen do
+  defmodule Index do
     use Phoenix.LiveView
-    use AshLiveVue
+    # the client is not named as the module: its types are found by this name
+    use AshLiveVue, name: "ListScreen"
 
     state :sort, nil, type: {:ts, "Sort", "@/lib/sort"}
     run(:tiles, runner: Runner, ask: &__MODULE__.tiles/3, ask_type: {:ts, "Ask", "@/lib/ask"})
@@ -77,7 +78,7 @@ defmodule AshLiveVue.ContractTest do
 
     Application.put_env(:live_vue_contract, :contract, Path.join(dir, "contract.json"))
     on_exit(fn -> Application.delete_env(:live_vue_contract, :contract) end)
-    {:ok, view, _} = live_isolated(conn, ListScreen)
+    {:ok, view, _} = live_isolated(conn, Index)
     %{view: view}
   end
 
@@ -113,7 +114,7 @@ defmodule AshLiveVue.ContractTest do
   end
 
   test "an answer that may be nil says so in the client" do
-    {_name, client} = AshLiveVue.Gen.file(ListScreen)
+    {_name, client} = AshLiveVue.Gen.file(Index)
     assert client =~ "first: { input: Record<string, never>; data: string | null }"
     assert client =~ "sure: { input: Record<string, never>; data: string }"
     assert client =~ "maybe: { input: Record<string, never>; data: string | null }"

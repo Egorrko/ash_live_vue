@@ -15,7 +15,6 @@ defmodule AshLiveVue.Contract do
   @compile {:no_warn_undefined, LiveVueContract.Types}
 
   alias AshLiveVue.Act
-  alias AshLiveVue.Gen
 
   @doc false
   def answer!(screen, act, %{ok: true, data: data}) do
@@ -42,7 +41,7 @@ defmodule AshLiveVue.Contract do
   defp check!(screen, part, at, value, what) do
     if Code.ensure_loaded?(LiveVueContract.Types) do
       LiveVueContract.Types.check!(
-        Gen.screen_name(screen) <> part,
+        screen.__ash_screen__().name <> part,
         value,
         "#{what} of #{inspect(screen)}",
         at: at
