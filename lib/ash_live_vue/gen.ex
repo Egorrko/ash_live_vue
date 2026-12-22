@@ -16,7 +16,9 @@ defmodule AshLiveVue.Gen do
       Enum.reduce(screens, {runtime(), []}, fn module, {files, problems} ->
         try do
           {name, text} = file(module)
-          {Map.put(files, name, text), problems}
+          # a screen with nothing to call needs no client
+          files = if calls?(module), do: Map.put(files, name, text), else: files
+          {files, problems}
         rescue
           error in [ArgumentError, UndefinedFunctionError] ->
             {files, [{module, Exception.message(error)} | problems]}
@@ -38,6 +40,11 @@ defmodule AshLiveVue.Gen do
     problems
   end
 
+  defp calls?(module) do
+    %{acts: acts, state: state} = module.__ash_screen__()
+    acts != [] or state != []
+  end
+
   defp runtime do
     own = :code.priv_dir(:ash_live_vue)
     form = :code.priv_dir(:both_sides)
@@ -51,8 +58,13 @@ defmodule AshLiveVue.Gen do
   end
 
   def file(module) do
-    %{name: name, acts: acts, state: state, data: data} = module.__ash_screen__()
-    for n <- data, on <- AshLiveVue.on(module, n), r = AshLiveVue.resource(on), do: notifier!(r)
+    %{name: name, acts: acts, state: state, data: data, parts: parts} = module.__ash_screen__()
+
+    for n <- data ++ Keyword.values(parts),
+        on <- AshLiveVue.on(module, n),
+        r = AshLiveVue.resource(on),
+        do: notifier!(r)
+
     acts = for a <- acts, do: module.__ash_act__(to_string(a))
     var = String.replace(name, ~r/^[A-Z]/, &String.downcase/1)
 
