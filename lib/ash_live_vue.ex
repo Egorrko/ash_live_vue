@@ -44,7 +44,10 @@ defmodule AshLiveVue do
       (after the commit: a check that may refuse belongs in the action);
       `{:error, error}` refuses; of a destroy, the result is the record that is gone
     * `:returns` - the type of the answer: `{type, constraints}` of Ash, or `{:ts, "Row[]", "@/lib/rows"}`
-    * `:then` - (answer, socket) -> socket, for a navigation; not with `:once`
+    * `:then` - (answer, socket) -> socket, for a navigation; not with `:once`. With a third
+      argument it also gets what the action returned, which the page does not: the id of a run to
+      follow (`AshLiveVue.Run.start/3`)
+    * `:files` - names of uploads: the picked files go into the arguments of these names
     * `:instant` - the page shows an update or a destroy at once and takes it back on a refusal
     * `:once` - the page repeats the call until it is answered, and it is carried out once;
       not for an action with an `after_transaction` hook (`AshLiveVue.Once`)
@@ -70,7 +73,14 @@ defmodule AshLiveVue do
     * `:value` - result -> what the entry keeps of it
     * `:show` - entries -> the value of the assign, when it is not the map itself
     * `:keep` - the old value stays on screen while another query takes its place
+    * `:part` - (value, part) -> value, for an answer that comes in parts, as the text of an AI
+    * `:stop` - `true`: the page may stop it, `stop("name", key)` of `useScreen`
     * `:runner` - see `AshLiveVue.Run`, also for entries of the application's own (`:ids`, `:next`)
+
+  ## upload
+
+  `upload name, opts`: a file the person picks, sent at once with its progress; `opts` as of
+  `allow_upload/3`. An act takes it with `files: [name]`. See `AshLiveVue.Upload`.
 
   ## Beside them
 
@@ -94,7 +104,7 @@ defmodule AshLiveVue do
 
   require Logger
 
-  alias AshLiveVue.{Act, NoAct, Notifier}
+  alias AshLiveVue.{Act, NoAct, Notifier, Upload}
 
   @flush_ms 50
   @task_done {:ash_live_vue, :task_done}
@@ -111,6 +121,8 @@ defmodule AshLiveVue do
           state: 3,
           run: 2,
           run: 3,
+          upload: 1,
+          upload: 2,
           part: 3
         ]
 
@@ -162,6 +174,11 @@ defmodule AshLiveVue do
 
   defmacro run(name, start, opts) do
     quote do: part(AshLiveVue.Run, unquote(name), [start: unquote(start)] ++ unquote(opts))
+  end
+
+  @doc "Declares a file the person picks (`AshLiveVue.Upload`)."
+  defmacro upload(name, opts \\ []) do
+    quote do: part(AshLiveVue.Upload, unquote(name), unquote(opts))
   end
 
   @doc "Declares a part of a kind (`AshLiveVue.Kind`)."
@@ -355,6 +372,17 @@ defmodule AshLiveVue do
     end
   end
 
+  # before the cancel of an act: an upload is cancelled by the same word
+  defp handle_event("ash", %{"part" => name} = payload, socket) do
+    with {kind, name} <- Enum.find(parts(socket), &(to_string(elem(&1, 1)) == name)),
+         true <- function_exported?(kind, :event, 4) do
+      {reply, socket} = kind.event(name, screen(socket).__ash_part__(name), payload, socket)
+      {:halt, reply, socket}
+    else
+      _ -> {:halt, %{ok: false, code: "bad_event", error: ""}, socket}
+    end
+  end
+
   defp handle_event("ash", %{"cancel" => id}, socket),
     do: {:halt, %{ok: true}, cancel_async(socket, {:ash_live_vue, :act, id})}
 
@@ -380,6 +408,9 @@ defmodule AshLiveVue do
       {:halt, %{ok: false, code: "invalid", error: ""}, socket}
     end
   end
+
+  # the form of a file input (`AshLiveVue.Upload`): LiveView has taken what was picked
+  defp handle_event("ash", %{"_target" => _}, socket), do: {:halt, %{ok: true}, socket}
 
   # whose queue it is: acts kept in the browser are not sent for another person
   defp handle_event("ash", %{"who" => _}, socket),
@@ -415,17 +446,25 @@ defmodule AshLiveVue do
       work = carry(fn -> Notifier.watch(fn -> Act.run(act, input, assigns) end) end)
       {:halt, %{ok: true, later: id}, start_async(socket, {:ash_live_vue, :act, id}, work)}
     else
-      {reply, touched} =
-        Notifier.watch(fn -> Act.run(act, input, assigns, opts[:once] && params["once"]) end)
+      case Upload.fill(act, socket) do
+        {:ok, filled} ->
+          {reply, touched} =
+            Notifier.watch(fn -> Act.run(filled, input, assigns, opts[:once] && params["once"]) end)
 
-      {:halt, reply, settle(socket, act, reply, touched)}
+          if reply.ok, do: Upload.take(socket, act)
+          {result, reply} = Map.pop(reply, :result)
+          {:halt, reply, settle(socket, act, reply, touched, result)}
+
+        {:error, error} ->
+          {:halt, Act.refusal(act, error), socket}
+      end
     end
   end
 
   # a refused act reads its data again too: the page may have shown something already gone
-  defp settle(socket, act, reply, touched) do
+  defp settle(socket, act, reply, touched, result) do
     socket = refresh(socket, if(reply.ok, do: touched, else: [act.resource | touched]))
-    if reply.ok, do: Act.then(act, reply.data, socket), else: socket
+    if reply.ok, do: Act.then(act, reply.data, result, socket), else: socket
   end
 
   ## changes made elsewhere

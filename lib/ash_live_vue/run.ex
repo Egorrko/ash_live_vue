@@ -8,6 +8,24 @@ defmodule AshLiveVue.Run do
   Two entries, also of two `run`s, may wait for one id: each hears it, and it is released when
   neither needs it. Closing the screen releases nothing: the runner has to watch its subscribers.
 
+  ## An answer that comes in parts
+
+  A runner that says `{:part, part}` shows the answer while it is written: `:part` of the `run`
+  puts it into the value (a text is appended without it), `{:done, result}` puts the whole in its
+  place, a failure or a stop leaves what has come.
+
+      run :answer, runner: MyApp.Answers, part: &Answer.add/2
+
+  A question that is saved, or costs money, is an act; its `:then` hands the answer over:
+
+      act :ask, Chat, :ask, then: &asked/3
+
+      defp asked(_answer, socket, chat),
+        do: Run.start(socket, :answer, [{chat.id, {:ok, chat.__metadata__.run}, nil}])
+
+  `stop: true` lets the page stop an entry: `stop("answer", key)`. A stop that has to be saved is
+  an act too, with `stop/3` or `drop/3` in its `:then`.
+
   ## Entries of the application's own
 
   A result with pages, or made of several queries, is more than `%{status, value}`. With `:ids` and
@@ -19,6 +37,7 @@ defmodule AshLiveVue.Run do
     * `:ids` - entry -> the ids it waits for
     * `:next` - (entry, message, key, assigns) -> the entry after a message of one of them
     * `:changed` - (socket, key, old, new) -> socket, after such a message
+    * `:stop` - entry -> the stopped entry; one that is not going stays as it is
   """
   @behaviour AshLiveVue.Kind
 
@@ -27,7 +46,12 @@ defmodule AshLiveVue.Run do
   alias AshLiveVue.Kind
 
   @type event ::
-          :running | {:queued, integer()} | {:done, term()} | {:failed, term()} | :cancelled
+          :running
+          | {:queued, integer()}
+          | {:part, term()}
+          | {:done, term()}
+          | {:failed, term()}
+          | :cancelled
 
   @doc "A message of the runner as the id of the run and what happened; nil for any other message."
   @callback event(message :: term()) :: {id :: term(), event()} | nil
@@ -41,20 +65,53 @@ defmodule AshLiveVue.Run do
   @impl Kind
   def read(name, opts, keys, socket) do
     if opts[:start] && Phoenix.LiveView.connected?(socket) do
-      old = Kind.kept(socket, name)
       started = opts[:start].(socket.assigns, keys)
-
-      fresh =
-        Map.new(started, fn {key, run, info} ->
-          {key, entry(run, info, entry_of(old, key), opts)}
-        end)
-
-      rest = if keys == :all, do: %{}, else: Map.drop(old, keys)
-      replace(socket, name, opts, Map.merge(rest, held(fresh, opts)))
+      rest = if keys == :all, do: %{}, else: Map.drop(Kind.kept(socket, name), keys)
+      replace(socket, name, opts, Map.merge(rest, entries(socket, name, opts, started)))
     else
       socket
     end
   end
+
+  @doc "Puts runs started elsewhere, by an act: the list that `start` of the `run` returns."
+  def start(socket, name, started) do
+    opts = opts(socket, name)
+    entries = entries(socket, name, opts, started)
+    replace(socket, name, opts, Map.merge(Kind.kept(socket, name), entries))
+  end
+
+  @doc "Stops the entries `keys` (or `:all`) that are going: released, `\"cancelled\"`, the value stays."
+  def stop(socket, name, keys \\ :all) do
+    opts = opts(socket, name)
+    stopped = if is_function(opts[:stop]), do: opts[:stop], else: &stopped(&1, opts)
+
+    kept =
+      Map.new(Kind.kept(socket, name), fn {key, {entry, ids}} ->
+        new = if keys == :all or key in keys, do: stopped.(entry), else: entry
+        {key, {new, if(new == entry, do: ids, else: [])}}
+      end)
+
+    replace(socket, name, opts, kept)
+  end
+
+  defp stopped(%{status: status} = entry, opts) when status in ["running", "queued"],
+    do: on(:cancelled, entry, opts)
+
+  defp stopped(entry, _opts), do: entry
+
+  @impl Kind
+  def event(name, opts, %{"stop" => asked}, socket) when asked == true or is_list(asked) do
+    if opts[:stop] do
+      # the page knows a key as text
+      keys = for {key, _} <- Kind.kept(socket, name), asked == true or to_string(key) in asked, do: key
+      {%{ok: true}, stop(socket, name, keys)}
+    else
+      {%{ok: false, code: "forbidden", error: ""}, socket}
+    end
+  end
+
+  def event(_name, _opts, _payload, socket),
+    do: {%{ok: false, code: "bad_event", error: ""}, socket}
 
   @doc "Puts entries of the application's own (`key => entry`); the runs they no longer wait for are released."
   def put(socket, name, entries) do
@@ -99,12 +156,30 @@ defmodule AshLiveVue.Run do
     if f = opts[:changed], do: f.(socket, key, old, new), else: socket
   end
 
+  defp entries(socket, name, opts, started) do
+    old = Kind.kept(socket, name)
+
+    started
+    |> Map.new(fn {key, run, info} -> {key, entry(run, info, entry_of(old, key), opts)} end)
+    |> held(opts)
+  end
+
   # the value on screen stays while its own query is asked again; with `keep: true` also
   # while another query takes its place
   defp entry({:ok, id}, info, old, opts) do
     same? = old != nil and old.id == id
     value = if old && (same? or opts[:keep]), do: old.value
-    %{id: id, status: "running", value: value, good?: same? and old.good?, error: nil, info: info}
+
+    %{
+      id: id,
+      status: "running",
+      value: value,
+      good?: same? and old.good?,
+      # whether the value is made of the parts of this run
+      parts?: same? and old.parts?,
+      error: nil,
+      info: info
+    }
   end
 
   defp entry({:done, value}, info, _old, _opts), do: ended("succeeded", value, nil, info)
@@ -112,7 +187,22 @@ defmodule AshLiveVue.Run do
   defp entry(nil, info, _old, _opts), do: ended("none", nil, nil, info)
 
   defp ended(status, value, error, info),
-    do: %{id: nil, status: status, value: value, good?: false, error: error, info: info}
+    do: %{
+      id: nil,
+      status: status,
+      value: value,
+      good?: false,
+      parts?: false,
+      error: error,
+      info: info
+    }
+
+  # the first part takes the place of an older value that was kept
+  defp on({:part, part}, entry, opts) do
+    add = opts[:part] || (&((&1 || "") <> &2))
+    value = add.(if(entry.parts?, do: entry.value), part)
+    %{entry | status: "running", value: value, good?: false, parts?: true}
+  end
 
   defp on({:done, result}, entry, opts) do
     value = if f = opts[:value], do: f.(result), else: result

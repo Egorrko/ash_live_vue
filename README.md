@@ -29,13 +29,15 @@ await act.rename_team({ id, name })
   TypeScript); the server checks again.
 - `instant`: the change is shown at once and taken back on a refusal.
 - `once`: the call survives a lost connection and a reload, and is carried out once.
+- `run`: a long query, or an answer that comes in parts and may be stopped.
+- `upload`: a picked file with its progress and cancel, given to an act by `files:`.
 
 The options are in the docs of `AshLiveVue`. An event of the screen's own is still possible with
 `handle_event`.
 
 ## Not covered
 
-- Uploads, streams and pushes from the server.
+- Streams and pushes from the server; an upload past the server, straight to a storage.
 - An action on a process rather than a table: `once` keeps its marks in the database. A sketch by
   a neighbouring project is in `drafts/live-acts.patch`; it is not merged.
 - A change made in a raw `Ash.DataLayer.transaction` is not announced; use `Ash.transaction`.

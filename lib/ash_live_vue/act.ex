@@ -13,15 +13,16 @@ defmodule AshLiveVue.Act do
       with {:ok, input} <- input(act, input),
            {:ok, result} <- call(act, add(act, input, assigns), assigns[:current_user], once),
            {:ok, shown} <- show(act, result, assigns) do
-        {:ok, answer(act, shown)}
+        {:ok, answer(act, shown), result}
       end
     end
 
     if once do
-      Once.run(act.resource, owner(assigns), once, work, &refusal(act, &1))
+      saved = fn -> with {:ok, data, _result} <- work.(), do: {:ok, data} end
+      Once.run(act.resource, owner(assigns), once, saved, &refusal(act, &1))
     else
       case work.() do
-        {:ok, data} -> %{ok: true, data: data}
+        {:ok, data, result} -> reply(act, data, result)
         {:error, error} -> refusal(act, error)
       end
     end
@@ -35,9 +36,20 @@ defmodule AshLiveVue.Act do
       refusal(act, unknown())
   end
 
+  # what the action gave is for a `:then` that asks for it; the LiveView takes it off the reply
+  defp reply(%{opts: opts}, data, result) do
+    if is_function(opts[:then], 3),
+      do: %{ok: true, data: data, result: result},
+      else: %{ok: true, data: data}
+  end
+
   @doc "The socket after `:then`. It runs after the commit: its failure is no refusal of the act."
-  def then(%{opts: opts} = act, data, socket) do
-    if f = opts[:then], do: f.(data, socket), else: socket
+  def then(%{opts: opts} = act, data, result, socket) do
+    case opts[:then] do
+      nil -> socket
+      f when is_function(f, 3) -> f.(data, socket, result)
+      f -> f.(data, socket)
+    end
   rescue
     error ->
       Logger.error(
@@ -122,6 +134,13 @@ defmodule AshLiveVue.Act do
         # a repeat gets the answer back from JSON, with other keys than the first had
         opts[:once] && opts[:then] ->
           "once: true and :then do not go together, the page's `after` does it"
+
+        # the files are those of the LiveView, a repeat finds them gone
+        opts[:files] && (opts[:async] || opts[:once]) ->
+          "files: does not go together with async: true or once: true"
+
+        public = Enum.find(opts[:files] || [], &AshLiveVue.Upload.argument(act, &1).public?) ->
+          "the argument #{inspect(public)} takes a file: public?: false, or the page names a path"
 
         opts[:once] && Ash.Resource.Change.AfterTransaction in changes ->
           once_hook(act)

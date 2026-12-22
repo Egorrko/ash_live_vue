@@ -1,7 +1,7 @@
 defmodule AshLiveVue.Kind do
   @moduledoc """
-  A kind of declaration beside `data`, `act` and `state`. `run` is one (`AshLiveVue.Run`); an
-  application adds its own without a change here:
+  A kind of declaration beside `data`, `act` and `state`. `run` (`AshLiveVue.Run`) and
+  `upload` (`AshLiveVue.Upload`) are two; an application adds its own without a change here:
 
       defmacro tile(name, start, opts \\\\ []) do
         quote do: part(MyApp.Tile, unquote(name), [start: unquote(start)] ++ unquote(opts))
@@ -22,6 +22,11 @@ defmodule AshLiveVue.Kind do
   @doc "A message to the screen; `:other` when it is not for this part."
   @callback info(name :: atom(), opts :: keyword(), message :: term(), Socket.t()) ::
               {:ok, Socket.t()} | :other
+
+  @doc "The page speaks to this part (`{part: name, ...}`, string keys): the reply and the socket."
+  @callback event(name :: atom(), opts :: keyword(), payload :: map(), Socket.t()) ::
+              {map(), Socket.t()}
+  @optional_callbacks event: 4
 
   @doc "What the part `name` remembers; nil at first."
   def kept(socket, name), do: socket.private.ash_live_vue.kept[name]

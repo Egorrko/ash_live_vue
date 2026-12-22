@@ -2,8 +2,8 @@
 //
 //   const { data, act, error } = useScreen(teamsLive, props)
 //   await act.set_lead({ id, lead: true })
-import { onBeforeUnmount, onMounted, reactive, ref, shallowRef, type Ref } from "vue"
-import { useLiveEvent, useLiveVue } from "live_vue"
+import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, type Ref } from "vue"
+import { useLiveEvent, useLiveVue, type UploadConfig, type UploadEntry } from "live_vue"
 import { check, type Field, type Problem } from "./form"
 
 export type Refusal = { ok: false; code: string; error: string }
@@ -22,11 +22,12 @@ type ActSpec = {
   partial?: boolean
   form: Form
 }
-export type ScreenSpec<A extends Acts, S extends object> = {
+export type ScreenSpec<A extends Acts, S extends object, R extends string = never> = {
   name: string
   acts: { [K in keyof A]: ActSpec }
-  /** only a type */
+  /** only types: the state, and the runs that the page may stop */
   state?: S
+  stops?: R
 }
 
 type Options = { cancel?: AbortSignal; quiet?: boolean }
@@ -74,8 +75,8 @@ const failed = (e?: unknown): Refusal =>
  * `after`: what the page does with a success. An act kept over a lost connection or a reload is
  * answered to a page mounted anew, where nobody awaits the call any more; `after` runs there too.
  */
-export function useScreen<P extends object, A extends Acts, S extends object>(
-  spec: ScreenSpec<A, S>,
+export function useScreen<P extends object, A extends Acts, S extends object, R extends string = never>(
+  spec: ScreenSpec<A, S, R>,
   props: P,
   after: { [K in keyof A]?: (data: A[K]["data"], input: A[K]["input"]) => void } = {},
 ) {
@@ -282,6 +283,10 @@ export function useScreen<P extends object, A extends Acts, S extends object>(
   /** The screen's own state: the data that reads it comes back with the answer. */
   const set = (state: Partial<S>) => push({ set: state }).catch(failed) as Promise<{ ok: boolean }>
 
+  /** Stops a run that the screen declares with `:stop`: the entry `key`, or all of them. */
+  const stop = (run: R, key?: string) =>
+    push({ part: run, stop: key === undefined ? true : [key] }).catch(failed) as Promise<{ ok: boolean }>
+
   onMounted(() => {
     who = document.querySelector<HTMLMetaElement>('meta[name="ash-who"]')?.content || null
     // known from the page: the first act goes at once, a page that is left cannot send it later
@@ -299,7 +304,35 @@ export function useScreen<P extends object, A extends Acts, S extends object>(
     for (const other of mounted) other()
   })
 
-  return { data, act, set, error, pending }
+  return { data, act, set, stop, error, pending }
+}
+
+/**
+ * The file of an `upload` of the screen, whose input is `<AshLiveVue.Upload.input>` in its render:
+ *
+ *   const file = useUpload(() => props.upload)
+ *   file.pick(); file.state.value; file.entry.value?.progress; file.cancel()
+ */
+export function useUpload(config: () => UploadConfig) {
+  const live = useLiveVue()
+  const entries = computed(() => config().entries)
+  const entry = computed<UploadEntry | null>(() => entries.value[0] ?? null)
+  return {
+    entries,
+    entry,
+    /** nothing picked, on its way, ready for an act, or refused by the limits (`entry.errors`) */
+    state: computed(() => uploadState(entry.value)),
+    pick: () => document.querySelector<HTMLInputElement>(`input[data-phx-upload-ref="${CSS.escape(config().ref)}"]`)?.click(),
+    /** takes the file off, also while it is being sent; without `ref` all of them */
+    cancel: (ref?: string) =>
+      (live.pushEvent("ash", { part: config().name, cancel: ref ?? true }) as Promise<any>).catch(failed) as Promise<{ ok: boolean }>,
+  }
+}
+
+export function uploadState(entry: Pick<UploadEntry, "valid" | "errors" | "done"> | null): "none" | "sending" | "ready" | "refused" {
+  if (entry === null) return "none"
+  if (!entry.valid || entry.errors.length > 0) return "refused"
+  return entry.done ? "ready" : "sending"
 }
 
 /** `value` with the record of an act changed or taken out; the same object where nothing changed. */

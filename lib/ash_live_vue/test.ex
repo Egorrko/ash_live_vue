@@ -15,6 +15,13 @@ defmodule AshLiveVue.Test do
   @doc "Sets the state of the screen as the page does."
   def set(view, state), do: push(view, %{"set" => state})
 
+  @doc "Stops a run (`:stop` of `run`) as the page does: the entry `key`, or all of them."
+  def stop(view, run, key \\ nil),
+    do: push(view, %{"part" => to_string(run), "stop" => if(key, do: [key], else: true)})
+
+  @doc "Takes the picked files of an upload off as the page does."
+  def cancel(view, upload), do: push(view, %{"part" => to_string(upload), "cancel" => true})
+
   @doc "An act that the page repeats until it is answered; call it again with the same `id`."
   def once(view, who, id, name, input, left \\ 60_000),
     do: act(view, name, input, %{"once" => %{"id" => id, "left" => left, "who" => who}})

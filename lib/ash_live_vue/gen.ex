@@ -41,8 +41,18 @@ defmodule AshLiveVue.Gen do
   end
 
   defp calls?(module) do
-    %{acts: acts, state: state} = module.__ash_screen__()
-    acts != [] or state != []
+    %{acts: acts, state: state} = screen = module.__ash_screen__()
+    acts != [] or state != [] or stops(module, screen.parts) != []
+  end
+
+  # the runs that the page may stop
+  defp stops(module, parts) do
+    for {AshLiveVue.Run, name} <- parts, opts = module.__ash_part__(name), opts[:stop] do
+      if opts[:next] && not is_function(opts[:stop]),
+        do: raise(ArgumentError, "run #{inspect(name)} has :next: its :stop gives the stopped entry")
+
+      to_string(name)
+    end
   end
 
   defp runtime do
@@ -66,6 +76,8 @@ defmodule AshLiveVue.Gen do
 
     acts = for a <- acts, do: module.__ash_act__(to_string(a))
     Enum.each(acts, &Act.check!/1)
+    stops = stops(module, parts)
+    may_stop = if stops == [], do: "", else: ", " <> Enum.map_join(stops, " | ", &inspect/1)
     var = String.replace(name, ~r/^[A-Z]/, &String.downcase/1)
 
     text = """
@@ -77,7 +89,7 @@ defmodule AshLiveVue.Gen do
     }
     export type #{name}State = #{state_type(module, state)}
 
-    export const #{var}: ScreenSpec<#{name}Acts, #{name}State> = {
+    export const #{var}: ScreenSpec<#{name}Acts, #{name}State#{may_stop}> = {
       name: #{inspect(name)},
       acts: {
     #{Enum.map_join(acts, "\n", &act_spec/1)}
