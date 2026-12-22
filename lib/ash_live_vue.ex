@@ -102,6 +102,10 @@ defmodule AshLiveVue do
         read_failed: {MyAppWeb.Load, :failed},   # (socket, error) -> socket
         runner: MyApp.Runs,                      # for run
         carry: {MyApp.Scope, :carry}             # wraps the function of a task
+
+  All but `pubsub` may be left out. Without `error` the page gets short English texts: of a check
+  that failed, its message; of a failure, only that there was one. An action refuses in words with
+  `AshLiveVue.Refusal`. Without `read_failed` a failed `async` read is a flash, any other raises.
   """
   import Phoenix.Component, only: [assign: 3]
   import Phoenix.LiveView
@@ -542,7 +546,7 @@ defmodule AshLiveVue do
 
     case result do
       {:ok, value} ->
-        {:halt, put(socket, name, value)}
+        {:halt, put_later(socket, name, value)}
 
       {:exit, reason} ->
         value =
@@ -550,7 +554,7 @@ defmodule AshLiveVue do
             do: f.(socket.assigns, reason),
             else: {:error, died(socket, "data #{inspect(name)}", reason)}
 
-        {:halt, put(socket, name, value)}
+        {:halt, put_later(socket, name, value)}
     end
   end
 
@@ -566,6 +570,15 @@ defmodule AshLiveVue do
   end
 
   defp handle_async(_name, _result, socket), do: {:cont, socket}
+
+  # the screen is open by now: it keeps what it shows and says that the read failed
+  defp put_later(socket, name, {:error, error}) do
+    if config(:read_failed),
+      do: put(socket, name, {:error, error}),
+      else: put_flash(socket, :error, Act.refusal(%{opts: []}, error).error)
+  end
+
+  defp put_later(socket, name, value), do: put(socket, name, value)
 
   # the log gets the reason, the person the general words for an unknown error
   defp died(socket, what, reason) do

@@ -65,9 +65,8 @@ Commit the generated files: the front end then builds and type-checks without El
 
 ## Tests
 
-`mix test` covers the rules shared with the browser. The tests of the screens (rights, `once`,
-`run`, `upload`) still live in the application it came from and are to move here, so a change of
-that part cannot be checked from this repository yet.
+`mix test` needs PostgreSQL (`DATABASE_URL`, or `postgres:postgres@localhost`) and Node. The
+screens of the tests live in a small application, `test/support/demo.ex`.
 
 ## Not covered
 

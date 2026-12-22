@@ -74,12 +74,37 @@ defmodule AshLiveVue.Act do
     text =
       case {said(error), AshLiveVue.config(:error)} do
         {text, _} when text != nil -> text
-        {nil, nil} -> error |> Ash.Error.to_error_class() |> Exception.message()
+        {nil, nil} -> words(error, refused)
         {nil, {m, f}} -> apply(m, f, [error, refused])
       end
 
     %{ok: false, code: code(error), error: text}
   end
+
+  @doc """
+  The text of an error where the application gives none (`config :ash_live_vue, error:`): what a
+  person may correct, never the cause of a failure, which is for the log.
+  """
+  def words(text, _refused) when is_binary(text), do: text
+  def words(%NoAct{} = error, _refused), do: Exception.message(error)
+  def words(%AshLiveVue.NoFile{} = error, _refused), do: Exception.message(error)
+  def words(%Ash.Error.Forbidden{}, refused), do: refused
+
+  def words(%Ash.Error.Invalid{errors: [_ | _] = errors}, _refused) do
+    if Enum.any?(errors, &is_struct(&1, Ash.Error.Query.NotFound)),
+      do: "It is no longer there.",
+      else: Enum.map_join(errors, "; ", &plain/1)
+  end
+
+  def words(%Ash.Error.Unknown{}, _refused), do: "Something went wrong. Try again."
+
+  def words(error, refused) when is_exception(error),
+    do: error |> Ash.Error.to_error_class() |> words(refused)
+
+  def words(_error, _refused), do: "Something went wrong. Try again."
+
+  # without the bread crumbs, which name the modules of the application
+  defp plain(error), do: error |> Map.replace(:bread_crumbs, []) |> Exception.message()
 
   # the words of a refusal as written: its message has Ash's bread crumbs around them
   defp said(%AshLiveVue.Refusal{text: text}), do: text

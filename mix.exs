@@ -20,7 +20,10 @@ defmodule AshLiveVue.MixProject do
     [
       {:ash, "~> 3.0"},
       {:phoenix_live_view, "~> 1.1"},
-      {:ecto_sql, "~> 3.0"}
+      {:ecto_sql, "~> 3.0"},
+      {:ash_postgres, "~> 2.0", only: [:dev, :test]},
+      {:simple_sat, "~> 0.1", only: [:dev, :test]},
+      {:lazy_html, ">= 0.1.0", only: :test}
     ]
   end
 end
