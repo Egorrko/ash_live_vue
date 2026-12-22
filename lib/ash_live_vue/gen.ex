@@ -46,14 +46,13 @@ defmodule AshLiveVue.Gen do
   end
 
   defp runtime do
-    own = :code.priv_dir(:ash_live_vue)
-    form = :code.priv_dir(:both_sides)
+    priv = :code.priv_dir(:ash_live_vue)
 
     %{
-      "screen.ts" => @head <> File.read!(Path.join(own, "screen.ts")),
-      "form.js" => File.read!(Path.join(form, "form.js")),
-      "form.d.ts" => File.read!(Path.join(form, "form.d.ts")),
-      "runtime.js" => File.read!(Path.join(form, "runtime.js"))
+      "screen.ts" => @head <> File.read!(Path.join(priv, "screen.ts")),
+      "form.js" => File.read!(Path.join(priv, "form.js")),
+      "form.d.ts" => File.read!(Path.join(priv, "form.d.ts")),
+      "runtime.js" => File.read!(Path.join(priv, "runtime.js"))
     }
   end
 

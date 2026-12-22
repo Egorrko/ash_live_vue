@@ -25,7 +25,8 @@ await act.rename_team({ id, name })
 - The rights, the checks and the words of a refusal are those of the Ash action.
 - `data` is read again when its resources change, whoever changed them.
 - `act.create_team.problems(input)` checks the form in the browser by the rules of the action
-  (compiled by `both_sides`); the server checks again.
+  (`BothSides`, [docs/both_sides.md](docs/both_sides.md): any rule in Elixir, called from
+  TypeScript); the server checks again.
 - `instant`: the change is shown at once and taken back on a refusal.
 - `once`: the call survives a lost connection and a reload, and is carried out once.
 

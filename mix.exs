@@ -19,8 +19,7 @@ defmodule AshLiveVue.MixProject do
     [
       {:ash, "~> 3.0"},
       {:phoenix_live_view, "~> 1.1"},
-      {:ecto_sql, "~> 3.0"},
-      {:both_sides, path: "../both_sides"}
+      {:ecto_sql, "~> 3.0"}
     ]
   end
 end
