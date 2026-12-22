@@ -1,0 +1,26 @@
+defmodule AshLiveVue.MixProject do
+  use Mix.Project
+
+  def project do
+    [
+      app: :ash_live_vue,
+      version: "0.1.0-dev",
+      elixir: "~> 1.18",
+      elixirc_paths: if(Mix.env() == :test, do: ["lib", "test/support"], else: ["lib"]),
+      deps: deps(),
+      description: "Everything a person does on a Vue screen is an Ash action",
+      package: [licenses: ["MIT"], files: ~w(lib priv mix.exs README.md LICENSE)]
+    ]
+  end
+
+  def application, do: [extra_applications: [:logger]]
+
+  defp deps do
+    [
+      {:ash, "~> 3.0"},
+      {:phoenix_live_view, "~> 1.1"},
+      {:ecto_sql, "~> 3.0"},
+      {:both_sides, path: "../both_sides"}
+    ]
+  end
+end

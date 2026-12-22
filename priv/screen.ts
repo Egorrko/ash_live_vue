@@ -1,0 +1,230 @@
+// The page's side of a screen: its data, its acts, the last refusal.
+//
+//   const { data, act, error } = useScreen(teamsLive, props)
+//   await act.set_lead({ id, lead: true })
+import { onBeforeUnmount, onMounted, reactive, ref, shallowRef, type Ref } from "vue"
+import { useLiveEvent, useLiveVue } from "live_vue"
+import { check, type Field, type Problem } from "./form"
+
+export type Refusal = { ok: false; code: string; error: string }
+export type Reply<T> = { ok: true; data: T } | Refusal
+type Acts = Record<string, { input: object; data: unknown }>
+type Form = Record<string, Field & Record<string, unknown>>
+
+type ActSpec = {
+  /** shown before the answer: an update puts its input into the record, a destroy takes it out */
+  instant?: "update" | "destroy"
+  /** kept and repeated until the server answers; it is carried out once */
+  once?: boolean
+  /** runs beside the screen; its answer comes as an event, it can be cancelled */
+  later?: boolean
+  /** an update: a field that is not given stays as it is */
+  partial?: boolean
+  form: Form
+}
+export type ScreenSpec<A extends Acts, S extends object> = {
+  name: string
+  acts: { [K in keyof A]: ActSpec }
+  /** only a type */
+  state?: S
+}
+
+type Options = { cancel?: AbortSignal; quiet?: boolean }
+
+export type Act<I, T> = {
+  /** `quiet`: a refusal does not go to `error`, the caller shows it itself */
+  (input: I, options?: Options): Promise<Reply<T>>
+  /** what the server would refuse, by field, as a code; it checks again itself */
+  problems(input: Partial<I>): { [K in keyof I]?: Problem }
+}
+type Kept = { id: string; who: string | null; name: string; input: object; till: number; tries: number }
+type Shown = { id: string; kind: "update" | "destroy"; input: Record<string, unknown> }
+
+/** An act without a connection waits this long for one, then it is refused. */
+const TTL = 10 * 60_000
+/** An answer that takes longer is asked for again; the same number, so nothing happens twice. */
+const WAIT = 5_000
+const RETRY = 700
+/** Sent this many times with no answer: the act brings the server down, ask for a refusal. */
+const TRIES = 20
+
+const words = { offline: "No connection. Try again." }
+/** The words for a call that did not reach the server. */
+export const setWords = (given: Partial<typeof words>) => Object.assign(words, given)
+
+/**
+ * `after`: what the page does with a success. An act kept over a lost connection or a reload is
+ * answered to a page mounted anew, where nobody awaits the call any more; `after` runs there too.
+ */
+export function useScreen<P extends object, A extends Acts, S extends object>(
+  spec: ScreenSpec<A, S>,
+  props: P,
+  after: { [K in keyof A]?: (data: A[K]["data"], input: A[K]["input"]) => void } = {},
+) {
+  const live = useLiveVue()
+  const error: Ref<string | null> = ref(null)
+  const pending = reactive({}) as Partial<Record<keyof A, boolean>>
+  const count: Record<string, number> = {}
+  const shown = shallowRef<Shown[]>([])
+  const waiting = new Map<string, { name: string; input: object; quiet?: boolean; resolve: (reply: Reply<unknown>) => void }>()
+  const push = (payload: object) => live.pushEvent("ash", payload) as Promise<any>
+  const offline = (): Refusal => ({ ok: false, code: "offline", error: words.offline })
+
+  /** The props with what the person has just done and the server has not answered yet. */
+  const data = new Proxy({} as P, {
+    get: (_, key) => shown.value.reduce((value, s) => mend(value, s), Reflect.get(props, key) as unknown),
+    has: (_, key) => key in props,
+  })
+
+  // ---- an act kept until it is answered ----
+
+  const key = `ash:${spec.name}`
+  let queue: Kept[] = []
+  let who: string | null = null
+  let flying = false
+  let closed = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  function keep(acts: Kept[]) {
+    queue = acts
+    try {
+      if (acts.length) sessionStorage.setItem(key, JSON.stringify(acts))
+      else sessionStorage.removeItem(key)
+    } catch {
+      // no storage: the queue lives as long as the page
+    }
+  }
+
+  function kept(): Kept[] {
+    try {
+      return JSON.parse(sessionStorage.getItem(key) ?? "[]") as Kept[]
+    } catch {
+      return []
+    }
+  }
+
+  async function next(): Promise<void> {
+    clearTimeout(timer)
+    const first = queue[0]
+    if (!first || flying || closed) return
+    flying = true
+    who ??= ((await push({ who: true }).catch(() => null)) as { who: string } | null)?.who ?? null
+    const left = first.tries < TRIES ? first.till - Date.now() : 0
+    const answer = who && (await answered({ act: first.name, input: first.input, once: { id: first.id, left, who: first.who ?? who } }, first))
+    flying = false
+    if (closed) return
+    if (!answer) {
+      keep([...queue])
+      timer = setTimeout(() => void next(), RETRY)
+      return
+    }
+    keep(queue.slice(1))
+    settle(first.name, first.id, first.input, answer)
+    void next()
+  }
+
+  async function answered(payload: object, act: Kept): Promise<Reply<unknown> | null> {
+    act.who ??= who
+    act.tries++
+    keep([...queue])
+    const late = new Promise<null>(resolve => setTimeout(() => resolve(null), WAIT))
+    const reply = push(payload).catch((e: unknown) => {
+      // refused by the page's own socket: the server has not seen it
+      if (/not connected|no connection/i.test(String(e))) act.tries--
+      return null
+    })
+    const answer = (await Promise.race([reply, late])) as Reply<unknown> | null
+    return typeof answer?.ok === "boolean" && !(!answer.ok && answer.code === "loading") ? answer : null
+  }
+
+  // ---- calls ----
+
+  function begin(name: string, id: string, input: object) {
+    count[name] = (count[name] ?? 0) + 1
+    ;(pending as Record<string, boolean>)[name] = true
+    const kind = spec.acts[name].instant
+    if (kind) shown.value = [...shown.value, { id, kind, input: input as Record<string, unknown> }]
+  }
+
+  function settle(name: string, id: string, input: object, reply: Reply<unknown>) {
+    count[name]--
+    ;(pending as Record<string, boolean>)[name] = count[name] > 0
+    if (shown.value.some(s => s.id === id)) shown.value = shown.value.filter(s => s.id !== id)
+    if (reply.ok) {
+      error.value = null
+      after[name]?.(reply.data, input)
+    } else if (reply.code !== "cancelled" && !waiting.get(id)?.quiet) error.value = reply.error
+    waiting.get(id)?.resolve(reply)
+    waiting.delete(id)
+  }
+
+  function call(name: string, input: object, { cancel, quiet }: Options = {}): Promise<Reply<unknown>> {
+    const id = crypto.randomUUID()
+    const result = new Promise<Reply<unknown>>(resolve => waiting.set(id, { name, input, quiet, resolve }))
+    begin(name, id, input)
+    if (spec.acts[name].once) {
+      keep([...queue, { id, who, name, input, till: Date.now() + TTL, tries: 0 }])
+      void next()
+      return result
+    }
+    cancel?.addEventListener("abort", () => void push({ cancel: id }).catch(() => null))
+    push({ act: name, input, id })
+      .catch(offline)
+      .then((reply: Reply<unknown> & { later?: string }) => reply.later || settle(name, id, input, reply))
+    return result
+  }
+
+  useLiveEvent<{ id: string; reply: Reply<unknown> }>("ash:done", ({ id, reply }) => {
+    const act = waiting.get(id)
+    if (act) settle(act.name, id, act.input, reply)
+  })
+
+  const act = Object.fromEntries(
+    Object.keys(spec.acts).map(name => {
+      const { form, partial } = spec.acts[name]
+      const run = (input: object, options?: Options) => call(name, input, options)
+      return [name, Object.assign(run, { problems: (input: object) => check(form, input, partial) })]
+    }),
+  ) as { [K in keyof A]: Act<A[K]["input"], A[K]["data"]> }
+
+  /** The screen's own state: the data that reads it comes back with the answer. */
+  const set = (state: Partial<S>) => push({ set: state }).catch(offline) as Promise<{ ok: boolean }>
+
+  onMounted(() => {
+    // what a reload or a lost connection left unanswered
+    keep(kept().filter(a => a.name in spec.acts && a.who !== null))
+    for (const a of queue) begin(a.name, a.id, a.input)
+    void next()
+  })
+  onBeforeUnmount(() => {
+    closed = true
+    clearTimeout(timer)
+  })
+
+  return { data, act, set, error, pending }
+}
+
+/** `value` with the record of an act changed or taken out; the same object where nothing changed. */
+export function mend<T>(value: T, act: Pick<Shown, "kind" | "input">): T {
+  if (Array.isArray(value)) {
+    let same = true
+    const next: unknown[] = []
+    for (const item of value) {
+      const gone = act.kind === "destroy" && item !== null && typeof item === "object" && item.id === act.input.id
+      const mended = gone ? undefined : mend(item, act)
+      if (gone || mended !== item) same = false
+      if (!gone) next.push(mended)
+    }
+    return same ? value : (next as T)
+  }
+  if (value === null || typeof value !== "object") return value
+  const record = value as Record<string, unknown>
+  const next: Record<string, unknown> = {}
+  let same = true
+  for (const k of Object.keys(record)) {
+    next[k] = mend(record[k], act)
+    if (record.id === act.input.id && act.kind === "update" && k in act.input) next[k] = act.input[k]
+    if (next[k] !== record[k]) same = false
+  }
+  return same ? value : (next as T)
+}
