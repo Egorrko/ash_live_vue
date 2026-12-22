@@ -60,8 +60,7 @@ defmodule AshLiveVue.Once do
       # Ash wraps the error on its way out of the transaction, the words need the first one
       {:error, wrapped} ->
         reply = refusal.(Process.delete(__MODULE__) || wrapped)
-        if new?(key), do: keep(key, reply)
-        reply
+        if refuse(key, reply), do: reply, else: kept(key)
     end
   end
 
@@ -87,6 +86,15 @@ defmodule AshLiveVue.Once do
     do:
       sql("INSERT INTO ash_once_marks (owner, id) VALUES ($1, $2) ON CONFLICT DO NOTHING", key).num_rows ==
         1
+
+  # in one statement: a mark without its answer is never seen. False: another copy, started after
+  # the rollback, has its answer there already
+  defp refuse(key, reply),
+    do:
+      sql(
+        "INSERT INTO ash_once_marks (owner, id, reply) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+        key ++ [reply]
+      ).num_rows == 1
 
   defp keep(key, reply),
     do: sql("UPDATE ash_once_marks SET reply = $3 WHERE owner = $1 AND id = $2", key ++ [reply])
