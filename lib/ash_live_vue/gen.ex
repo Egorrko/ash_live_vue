@@ -97,8 +97,10 @@ defmodule AshLiveVue.Gen do
       case {stops, asks} do
         {[], []} -> ""
         {_, []} -> ", " <> stops_type(stops)
-        _ -> ", #{stops_type(stops)}, #{asks_type(asks)}"
+        _ -> ", #{stops_type(stops)}, #{name}Asks"
       end
+
+    asks_line = if asks != [], do: "export type #{name}Asks = #{asks_type(asks)}\n", else: ""
 
     var = String.replace(name, ~r/^[A-Z]/, &String.downcase/1)
 
@@ -110,7 +112,7 @@ defmodule AshLiveVue.Gen do
     #{Enum.map_join(acts, "\n", &act_type/1)}
     }
     export type #{name}State = #{state_type(module, state)}
-
+    #{asks_line}
     export const #{var}: ScreenSpec<#{name}Acts, #{name}State#{may}> = {
       name: #{inspect(name)},
       acts: {
@@ -196,7 +198,7 @@ defmodule AshLiveVue.Gen do
       nil -> "null"
       :id -> "{ id: string }"
       {:ts, type, _from} -> type
-      {type, constraints} -> Type.ts(type, constraints)
+      {type, constraints} -> type |> Type.ts(constraints) |> Type.nullable(Act.empty?(act))
     end
   end
 

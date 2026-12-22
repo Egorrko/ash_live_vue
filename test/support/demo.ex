@@ -96,6 +96,15 @@ defmodule Demo do
   end
 end
 
+defmodule Demo.Loose do
+  @moduledoc "The domain of the resources that a test declares for itself."
+  use Ash.Domain, validate_config_inclusion?: false
+
+  resources do
+    allow_unregistered? true
+  end
+end
+
 defmodule Demo.Endpoint do
   @moduledoc false
   use Phoenix.Endpoint, otp_app: :ash_live_vue

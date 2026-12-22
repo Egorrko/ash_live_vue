@@ -35,6 +35,10 @@ await act.rename_team({ id, name })
 - `run`: a long query, or an answer that comes in parts; the page may stop it or ask for more.
 - `upload`: a picked file with its progress and cancel, given to an act by `files:`.
 
+With [live_vue_contract](https://github.com/Egorrko/live_vue_contract) beside it, tests and
+development also compare what an act answers with the type the page was promised
+(`AshLiveVue.Contract`).
+
 The options are in the docs of `AshLiveVue`. An event of the screen's own is still possible with
 `handle_event`.
 

@@ -139,6 +139,7 @@ defmodule AshLiveVue.Run do
         {%{ok: false, code: "bad_event", error: ""}, socket}
 
       true ->
+        AshLiveVue.Contract.ask!(socket.private.ash_live_vue.screen, name, options)
         asked(name, opts, Enum.uniq(keys), options, socket)
     end
   end

@@ -293,6 +293,15 @@ defmodule AshLiveVue.Act do
     end
   end
 
+  @doc "Whether the answer may be nil: as the act or its generic action says."
+  def empty?(act) do
+    case act.opts[:returns] do
+      {_type, constraints} -> constraints[:allow_nil?] == true
+      nil -> Map.get(action(act), :allow_nil?) == true
+      _ -> false
+    end
+  end
+
   defp show(act, result, assigns) do
     case if(f = act.opts[:show], do: f.(result, assigns), else: result) do
       {:error, error} -> {:error, error}

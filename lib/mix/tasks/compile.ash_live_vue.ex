@@ -20,6 +20,7 @@ defmodule Mix.Tasks.Compile.AshLiveVue do
     else
       problems = ebin |> screens() |> AshLiveVue.Gen.write(out)
       if problems == [], do: File.write!(stamp, state(ebin, out)), else: File.rm(stamp)
+      if problems == [], do: contract(config)
 
       for {module, text} <- problems,
           do: Mix.shell().error("** #{inspect(module)}: #{text}")
@@ -37,6 +38,13 @@ defmodule Mix.Tasks.Compile.AshLiveVue do
 
       {if(problems == [], do: :ok, else: :error), diagnostics}
     end
+  end
+
+  # live_vue_contract ran before the clients were written: their types are read again
+  # (`AshLiveVue.Contract`); it does nothing when none of them changed
+  defp contract(config) do
+    if :live_vue_contract in (config[:compilers] || []),
+      do: Mix.Task.rerun("compile.live_vue_contract")
   end
 
   defp screens(ebin) do

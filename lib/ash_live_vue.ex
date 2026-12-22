@@ -44,7 +44,8 @@ defmodule AshLiveVue do
     * `:show` - (result, assigns) -> the answer for the page, when the result itself is not one
       (after the commit: a check that may refuse belongs in the action);
       `{:error, error}` refuses; of a destroy, the result is the record that is gone
-    * `:returns` - the type of the answer: `{type, constraints}` of Ash, or `{:ts, "Row[]", "@/lib/rows"}`
+    * `:returns` - the type of the answer: `{type, constraints}` of Ash (`allow_nil?: true` among them
+      when there may be none), or `{:ts, "Row[]", "@/lib/rows"}`
     * `:then` - (answer, socket) -> socket, for a navigation; not with `:once`. With a third
       argument it also gets what the action returned, which the page does not: the id of a run to
       follow (`AshLiveVue.Run.start/3`)
@@ -92,6 +93,7 @@ defmodule AshLiveVue do
   An event named as an act does not reach `handle_event`: a page opened before the deploy that
   made it an act gets a refusal.
   A kind of declaration of the application's own: `AshLiveVue.Kind`.
+  What the page is promised against what it gets, in tests: `AshLiveVue.Contract`.
 
   ## config
 
@@ -112,7 +114,7 @@ defmodule AshLiveVue do
 
   require Logger
 
-  alias AshLiveVue.{Act, NoAct, Notifier, Upload}
+  alias AshLiveVue.{Act, Contract, NoAct, Notifier, Upload}
 
   @flush_ms 50
   @task_done {:ash_live_vue, :task_done}
@@ -410,6 +412,8 @@ defmodule AshLiveVue do
     end
 
     if Enum.all?(given, good?) do
+      Contract.state!(screen, given)
+
       {:halt, %{ok: true},
        socket |> Phoenix.Component.assign(given) |> refresh(Keyword.keys(given))}
     else
@@ -451,7 +455,13 @@ defmodule AshLiveVue do
 
     if opts[:async] do
       id = params["id"]
-      work = carry(fn -> Notifier.watch(fn -> Act.run(act, input, assigns) end) end)
+
+      work =
+        carry(fn ->
+          {reply, touched} = Notifier.watch(fn -> Act.run(act, input, assigns) end)
+          {act.name, reply, touched}
+        end)
+
       {:halt, %{ok: true, later: id}, start_async(socket, {:ash_live_vue, :act, id}, work)}
     else
       case Upload.fill(act, socket) do
@@ -463,6 +473,7 @@ defmodule AshLiveVue do
 
           if reply.ok, do: Upload.take(socket, act)
           {result, reply} = Map.pop(reply, :result)
+          Contract.answer!(screen(socket), act.name, reply)
           {:halt, reply, settle(socket, act, reply, touched, result)}
 
         {:error, error} ->
@@ -561,9 +572,15 @@ defmodule AshLiveVue do
   defp handle_async({:ash_live_vue, :act, id}, result, socket) do
     {reply, touched} =
       case result do
-        {:ok, done} -> done
-        {:exit, {:shutdown, :cancel}} -> {%{ok: false, code: "cancelled", error: ""}, []}
-        {:exit, reason} -> {Act.refusal(%{opts: []}, died(socket, "an act", reason)), []}
+        {:ok, {name, reply, touched}} ->
+          Contract.answer!(screen(socket), name, reply)
+          {reply, touched}
+
+        {:exit, {:shutdown, :cancel}} ->
+          {%{ok: false, code: "cancelled", error: ""}, []}
+
+        {:exit, reason} ->
+          {Act.refusal(%{opts: []}, died(socket, "an act", reason)), []}
       end
 
     {:halt, socket |> refresh(touched) |> push_event("ash:done", %{id: id, reply: reply})}
