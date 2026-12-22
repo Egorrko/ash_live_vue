@@ -23,31 +23,40 @@ defmodule AshLiveVue do
       `{Resource, user_id: &(&1.current_user.id)}` for the records of one owner, and names of assigns.
       A change made by anybody, on any node, reads the value again.
     * `:async` - read it in a task; `:loading` (assigns -> value) is shown meanwhile, `:failed`
-      (assigns, reason -> value) when the task died.
+      (assigns, reason -> value) when the task died; without it the log gets the reason, the person
+      general words.
+
+  `load/1` and `refresh/2` also work in a task that loads the screen and gives its assigns back
+  (`start_async`). The `:async` data and the runs start in the LiveView when that task is done, and
+  what changed meanwhile is read again then.
 
   ## act
 
   `act name, Resource, :action, opts`. An update or a destroy finds its record by `id`, under the
-  person's own rights.
+  person's own rights. The resource must have an authorizer: without one anybody may call it.
 
     * `:refused` - the words for a refusal by a policy; read at each call, so `t("...")` fits;
       `use AshLiveVue, refused: t("...")` for every act that has none
     * `:add` - assigns -> inputs that the server fills in; the page neither sees nor sends them
     * `:read` - the read action that finds the record, when the primary one does not see it
       (an archived one)
-    * `:show` - (result, assigns) -> the answer for the page, when the result itself is not one;
+    * `:show` - (result, assigns) -> the answer for the page, when the result itself is not one
+      (after the commit: a check that may refuse belongs in the action);
       `{:error, error}` refuses; of a destroy, the result is the record that is gone
     * `:returns` - the type of the answer: `{type, constraints}` of Ash, or `{:ts, "Row[]", "@/lib/rows"}`
-    * `:then` - (answer, socket) -> socket, for a navigation
+    * `:then` - (answer, socket) -> socket, for a navigation; not with `:once`
     * `:instant` - the page shows an update or a destroy at once and takes it back on a refusal
-    * `:once` - the page repeats the call until it is answered, and it is carried out once
-    * `:async` - runs in a task: the screen stays alive, the page may cancel
+    * `:once` - the page repeats the call until it is answered, and it is carried out once;
+      not for an action with an `after_transaction` hook (`AshLiveVue.Once`)
+    * `:async` - runs in a task: the screen stays alive, the page may cancel; not with `:once`
+      or `:then`
 
   ## state
 
   `state name, default, opts`: a value the page sets (`set({ offset: 200 })`); data that names it in
-  its `:on` is read again when it changes. It comes from the page as it is: `:check`
-  (value -> boolean) refuses what is not one. `:type` - its TypeScript, `{:ts, "Sort", "@/lib/sort"}`.
+  its `:on` is read again when it changes. A value of another kind than the default (a text for a
+  number) is refused; `:check` (value -> boolean) decides instead. `:type` - its TypeScript,
+  `{:ts, "Sort", "@/lib/sort"}`; the value then comes as it is, unless there is a `:check`.
 
   ## run
 
@@ -83,9 +92,12 @@ defmodule AshLiveVue do
   import Phoenix.Component, only: [assign: 3]
   import Phoenix.LiveView
 
-  alias AshLiveVue.{Act, Notifier}
+  require Logger
+
+  alias AshLiveVue.{Act, NoAct, Notifier}
 
   @flush_ms 50
+  @task_done {:ash_live_vue, :task_done}
 
   defmacro __using__(opts) do
     quote do
@@ -193,7 +205,14 @@ defmodule AshLiveVue do
     end
 
     socket =
-      put_private(socket, :ash_live_vue, %{screen: screen, stale: MapSet.new(), kept: %{}})
+      put_private(socket, :ash_live_vue, %{
+        screen: screen,
+        pid: self(),
+        # names to read again; how many tasks are loading the screen (`read_in_task/2`)
+        stale: MapSet.new(),
+        tasks: 0,
+        kept: %{}
+      })
 
     socket =
       Enum.reduce(parts, socket, fn {kind, name}, socket ->
@@ -216,8 +235,14 @@ defmodule AshLiveVue do
     read(socket, for(n <- names(socket), stale?(socket, n, sources), do: n))
   end
 
-  @doc "Starts the entries `keys` of the run `name` again, the others stay."
+  @doc """
+  Starts the entries `keys` of the run `name` again, the others stay. In the LiveView only: a task
+  would get the messages of the runs itself.
+  """
   def rerun(socket, name, keys \\ :all) do
+    if self() != socket.private.ash_live_vue.pid,
+      do: raise(ArgumentError, "rerun(#{inspect(name)}) in a task: call it in the LiveView")
+
     {kind, ^name} = List.keyfind(parts(socket), name, 1)
     kind.read(name, screen(socket).__ash_part__(name), keys, socket)
   end
@@ -229,23 +254,79 @@ defmodule AshLiveVue do
     do: screen(socket).__ash_screen__().data ++ for({_kind, name} <- parts(socket), do: name)
 
   defp read(socket, names) do
-    parts = parts(socket)
+    if self() == socket.private.ash_live_vue.pid,
+      do: socket |> mark_read(names) |> read_here(names),
+      else: read_in_task(socket, names)
+  end
 
+  defp read_here(socket, names) do
     Enum.reduce(names, socket, fn name, socket ->
-      if List.keymember?(parts, name, 1), do: rerun(socket, name), else: read_data(socket, name)
+      case kind(socket, name) do
+        :part ->
+          rerun(socket, name)
+
+        :async ->
+          {loader, _opts} = screen(socket).__ash_data__(name)
+          assigns = socket.assigns
+          work = carry(fn -> loader.(assigns) end)
+          socket |> loading(name) |> start_async({:ash_live_vue, :data, name}, work)
+
+        :data ->
+          read_data(socket, name)
+      end
     end)
   end
 
-  defp read_data(socket, name) do
-    {loader, opts} = screen(socket).__ash_data__(name)
+  # The LiveView hears of the task before the task reads: a change after that waits for its end
+  # (`handle_info`), so what the task read does not cover a newer value. A task cannot start
+  # another one of the LiveView, nor follow a run: these too are left to the LiveView.
+  defp read_in_task(socket, names) do
+    later = Enum.reject(names, &(kind(socket, &1) == :data))
+    send(socket.private.ash_live_vue.pid, {:ash_live_vue, :task, self(), later})
 
-    if opts[:async] do
-      assigns = socket.assigns
-      socket = if f = opts[:loading], do: put(socket, name, f.(assigns)), else: socket
-      start_async(socket, {:ash_live_vue, :data, name}, carry(fn -> loader.(assigns) end))
-    else
-      put(socket, name, loader.(socket.assigns))
+    Enum.reduce(names, socket, fn name, socket ->
+      case kind(socket, name) do
+        :part -> socket
+        :async -> loading(socket, name)
+        :data -> read_data(socket, name)
+      end
+    end)
+  end
+
+  # what is read now needs no second reading; while a task loads the screen it does, for the
+  # assigns of the task come over it
+  defp mark_read(socket, names) do
+    %{stale: stale, tasks: tasks} = private = socket.private.ash_live_vue
+
+    stale =
+      if tasks == 0,
+        do: MapSet.difference(stale, MapSet.new(names)),
+        else: names |> Enum.filter(&(kind(socket, &1) == :data)) |> Enum.into(stale)
+
+    put_private(socket, :ash_live_vue, %{private | stale: stale})
+  end
+
+  defp read_stale(socket) do
+    stale = socket.private.ash_live_vue.stale
+    read(socket, for(n <- names(socket), n in stale, do: n))
+  end
+
+  defp kind(socket, name) do
+    cond do
+      List.keymember?(parts(socket), name, 1) -> :part
+      elem(screen(socket).__ash_data__(name), 1)[:async] -> :async
+      true -> :data
     end
+  end
+
+  defp read_data(socket, name) do
+    {loader, _opts} = screen(socket).__ash_data__(name)
+    put(socket, name, loader.(socket.assigns))
+  end
+
+  defp loading(socket, name) do
+    {_loader, opts} = screen(socket).__ash_data__(name)
+    if f = opts[:loading], do: put(socket, name, f.(socket.assigns)), else: socket
   end
 
   defp put(socket, name, {:ok, value}), do: put(socket, name, value)
@@ -269,7 +350,7 @@ defmodule AshLiveVue do
 
   defp handle_event("ash", %{"act" => name, "input" => %{} = input} = params, socket) do
     case screen(socket).__ash_act__(name) do
-      nil -> {:halt, %{ok: false, code: "no_act", error: "no act #{name}"}, socket}
+      nil -> {:halt, no_act(), socket}
       act -> run(act, input, params, socket)
     end
   end
@@ -283,8 +364,13 @@ defmodule AshLiveVue do
     given = for {k, v} <- values, name = known[k], v != socket.assigns[name], do: {name, v}
 
     good? = fn {name, value} ->
-      check = elem(screen.__ash_state__(name), 1)[:check]
-      check == nil or check.(value)
+      {default, opts} = screen.__ash_state__(name)
+
+      cond do
+        check = opts[:check] -> check.(value)
+        opts[:type] -> true
+        true -> same_kind?(default, value)
+      end
     end
 
     if Enum.all?(given, good?) do
@@ -309,8 +395,17 @@ defmodule AshLiveVue do
 
     if function_exported?(screen, :handle_event, 3) and screen.__ash_act__(event) == nil,
       do: {:cont, socket},
-      else: {:halt, %{ok: false, code: "no_act", error: ""}, socket}
+      else: {:halt, no_act(), socket}
   end
+
+  defp no_act, do: Act.refusal(%{opts: []}, %NoAct{})
+
+  # the kinds that `AshLiveVue.Gen` writes into the type of a state
+  defp same_kind?(default, value) when is_boolean(default), do: is_boolean(value)
+  defp same_kind?(default, value) when is_number(default), do: is_number(value)
+  defp same_kind?(default, value) when is_binary(default), do: is_binary(value)
+  defp same_kind?(default, value) when is_map(default), do: is_map(value)
+  defp same_kind?(_default, _value), do: true
 
   defp run(%Act{opts: opts} = act, input, params, socket) do
     assigns = socket.assigns
@@ -329,8 +424,8 @@ defmodule AshLiveVue do
 
   # a refused act reads its data again too: the page may have shown something already gone
   defp settle(socket, act, reply, touched) do
-    socket = refresh(socket, if(reply.ok, do: touched, else: [act.resource]))
-    if reply.ok && act.opts[:then], do: act.opts[:then].(reply.data, socket), else: socket
+    socket = refresh(socket, if(reply.ok, do: touched, else: [act.resource | touched]))
+    if reply.ok, do: Act.then(act, reply.data, socket), else: socket
   end
 
   ## changes made elsewhere
@@ -347,10 +442,35 @@ defmodule AshLiveVue do
   end
 
   defp handle_info({:ash_live_vue, :flush}, socket) do
-    %{stale: stale} = private = socket.private.ash_live_vue
-    socket = put_private(socket, :ash_live_vue, %{private | stale: MapSet.new()})
-    names = for n <- names(socket), n in stale, do: n
-    {:halt, read(socket, names)}
+    if socket.private.ash_live_vue.tasks == 0,
+      do: {:halt, read_stale(socket)},
+      else: {:halt, socket}
+  end
+
+  defp handle_info({:ash_live_vue, :task, pid, later}, socket) do
+    Process.monitor(pid, tag: @task_done)
+    %{stale: stale, tasks: tasks} = private = socket.private.ash_live_vue
+    private = %{private | stale: Enum.into(later, stale), tasks: tasks + 1}
+    {:halt, put_private(socket, :ash_live_vue, private)}
+  end
+
+  # a task sends its result before it ends: the assigns it loaded are in the socket by now
+  defp handle_info({@task_done, _ref, :process, _pid, reason}, socket) do
+    %{tasks: tasks} = private = socket.private.ash_live_vue
+    socket = put_private(socket, :ash_live_vue, %{private | tasks: tasks - 1})
+
+    cond do
+      tasks > 1 ->
+        {:halt, socket}
+
+      # the load failed: there is nothing to read the data by
+      reason != :normal and socket.assigns[:loaded] == false ->
+        private = %{socket.private.ash_live_vue | stale: MapSet.new()}
+        {:halt, put_private(socket, :ash_live_vue, private)}
+
+      true ->
+        {:halt, read_stale(socket)}
+    end
   end
 
   # every part hears it: two of them may wait for one run
@@ -381,7 +501,9 @@ defmodule AshLiveVue do
 
       {:exit, reason} ->
         value =
-          if f = opts[:failed], do: f.(socket.assigns, reason), else: {:error, inspect(reason)}
+          if f = opts[:failed],
+            do: f.(socket.assigns, reason),
+            else: {:error, died(socket, "data #{inspect(name)}", reason)}
 
         {:halt, put(socket, name, value)}
     end
@@ -392,14 +514,19 @@ defmodule AshLiveVue do
       case result do
         {:ok, done} -> done
         {:exit, {:shutdown, :cancel}} -> {%{ok: false, code: "cancelled", error: ""}, []}
-        {:exit, reason} -> {Act.refusal(%{opts: []}, inspect(reason)), []}
+        {:exit, reason} -> {Act.refusal(%{opts: []}, died(socket, "an act", reason)), []}
       end
 
-    socket = if reply.ok, do: refresh(socket, touched), else: socket
-    {:halt, push_event(socket, "ash:done", %{id: id, reply: reply})}
+    {:halt, socket |> refresh(touched) |> push_event("ash:done", %{id: id, reply: reply})}
   end
 
   defp handle_async(_name, _result, socket), do: {:cont, socket}
+
+  # the log gets the reason, the person the general words for an unknown error
+  defp died(socket, what, reason) do
+    Logger.error("#{what} of #{inspect(screen(socket))} died: #{Exception.format_exit(reason)}")
+    Act.unknown()
+  end
 
   ## what is stale
 

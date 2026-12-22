@@ -40,17 +40,35 @@ export type Act<I, T> = {
 type Kept = { id: string; who: string | null; name: string; input: object; till: number; tries: number }
 type Shown = { id: string; kind: "update" | "destroy"; input: Record<string, unknown> }
 
-/** An act without a connection waits this long for one, then it is refused. */
-const TTL = 10 * 60_000
+/**
+ * An act that waits longer than this for a connection or a reload is refused in words: the record
+ * may have been changed by another person since, and nothing here can tell.
+ */
+const TTL = 60_000
 /** An answer that takes longer is asked for again; the same number, so nothing happens twice. */
 const WAIT = 5_000
 const RETRY = 700
 /** Sent this many times with no answer: the act brings the server down, ask for a refusal. */
 const TRIES = 20
+/** A `later` act with no answer for this long is given up. */
+const LONG = 10 * 60_000
 
-const words = { offline: "No connection. Try again." }
-/** The words for a call that did not reach the server. */
+const words = {
+  offline: "No connection. Try again.",
+  lost: "The connection was lost before the answer. Check whether it was done.",
+  refused: "Not done. Reload the page and try again.",
+}
+/** The words for a call that the server did not answer in words. */
 export const setWords = (given: Partial<typeof words>) => Object.assign(words, given)
+
+/** The acts that a mounted component answers for, and what makes the others take over the rest. */
+const owned = new Set<string>()
+const mounted = new Set<() => void>()
+
+/** The refusal of a call that failed on its way: "offline" only when the server has not seen it. */
+const unsent = (e: unknown) => /not connected|no connection/i.test(String(e))
+const failed = (e?: unknown): Refusal =>
+  unsent(e) ? { ok: false, code: "offline", error: words.offline } : { ok: false, code: "lost", error: words.lost }
 
 /**
  * `after`: what the page does with a success. An act kept over a lost connection or a reload is
@@ -68,7 +86,6 @@ export function useScreen<P extends object, A extends Acts, S extends object>(
   const shown = shallowRef<Shown[]>([])
   const waiting = new Map<string, { name: string; input: object; quiet?: boolean; resolve: (reply: Reply<unknown>) => void }>()
   const push = (payload: object) => live.pushEvent("ash", payload) as Promise<any>
-  const offline = (): Refusal => ({ ok: false, code: "offline", error: words.offline })
 
   /** The props with what the person has just done and the server has not answered yet. */
   const data = new Proxy({} as P, {
@@ -76,24 +93,25 @@ export function useScreen<P extends object, A extends Acts, S extends object>(
     has: (_, key) => key in props,
   })
 
-  // ---- an act kept until it is answered ----
+  // ---- acts kept until they are answered ----
+  //
+  // All are sent at once: after the page is left nothing can be sent, its channel is closed, but
+  // what was sent before is carried out, in order (unless the next screen is joined in the same
+  // instant: Phoenix then ends this one at once). Only after a failure they go one by one.
 
   const key = `ash:${spec.name}`
   let queue: Kept[] = []
+  /** sent over this connection, not answered yet */
+  const flying = new Set<string>()
+  /** whose page it is: `<meta name="ash-who">`, or the server's word */
   let who: string | null = null
-  let flying = false
+  /** `who` is known; after a lost connection it is asked again: the screen is loaded, takes acts */
+  let ready = false
+  let asking = false
+  /** the number of the connection */
+  let round = 0
   let closed = false
   let timer: ReturnType<typeof setTimeout> | undefined
-
-  function keep(acts: Kept[]) {
-    queue = acts
-    try {
-      if (acts.length) sessionStorage.setItem(key, JSON.stringify(acts))
-      else sessionStorage.removeItem(key)
-    } catch {
-      // no storage: the queue lives as long as the page
-    }
-  }
 
   function kept(): Kept[] {
     try {
@@ -103,38 +121,104 @@ export function useScreen<P extends object, A extends Acts, S extends object>(
     }
   }
 
-  async function next(): Promise<void> {
-    clearTimeout(timer)
-    const first = queue[0]
-    if (!first || flying || closed) return
-    flying = true
-    who ??= ((await push({ who: true }).catch(() => null)) as { who: string } | null)?.who ?? null
-    const left = first.tries < TRIES ? first.till - Date.now() : 0
-    const answer = who && (await answered({ act: first.name, input: first.input, once: { id: first.id, left, who: first.who ?? who } }, first))
-    flying = false
-    if (closed) return
-    if (!answer) {
-      keep([...queue])
-      timer = setTimeout(() => void next(), RETRY)
-      return
+  /** The storage is shared by the components of the screen: each changes only its own acts. */
+  function store(change: (acts: Kept[]) => Kept[]) {
+    try {
+      const acts = change(kept())
+      if (acts.length) sessionStorage.setItem(key, JSON.stringify(acts))
+      else sessionStorage.removeItem(key)
+    } catch {
+      // no storage: the queue lives as long as the page
     }
-    keep(queue.slice(1))
-    settle(first.name, first.id, first.input, answer)
-    void next()
+  }
+  const keep = (act: Kept) =>
+    store(acts => (acts.some(a => a.id === act.id) ? acts.map(a => (a.id === act.id ? act : a)) : [...acts, act]))
+  const forget = (id: string) => store(acts => acts.filter(a => a.id !== id))
+
+  const answerOf = (payload: object) =>
+    Promise.race([push(payload), new Promise<null>(resolve => setTimeout(() => resolve(null), WAIT))])
+
+  function again() {
+    clearTimeout(timer)
+    timer = setTimeout(() => void send(), RETRY)
   }
 
-  async function answered(payload: object, act: Kept): Promise<Reply<unknown> | null> {
+  async function send(): Promise<void> {
+    clearTimeout(timer)
+    if (closed || asking || !queue.length) return
+    if (!ready) {
+      const asked = round
+      asking = true
+      const answer = (await answerOf({ who: true }).catch(() => null)) as { who?: string } | null
+      if (closed || asked !== round) return
+      asking = false
+      if (!answer?.who) return again()
+      who = answer.who
+      ready = true
+      show()
+    }
+    const first = queue[0]
+    if (!first) return
+    const repeated = first.tries > (flying.has(first.id) ? 1 : 0)
+    for (const act of repeated ? [first] : [...queue]) if (!flying.has(act.id)) void fly(act)
+  }
+
+  async function fly(act: Kept) {
+    const sent = round
+    const left = act.tries < TRIES ? Math.max(0, act.till - Date.now()) : 0
     act.who ??= who
     act.tries++
-    keep([...queue])
-    const late = new Promise<null>(resolve => setTimeout(() => resolve(null), WAIT))
-    const reply = push(payload).catch((e: unknown) => {
-      // refused by the page's own socket: the server has not seen it
-      if (/not connected|no connection/i.test(String(e))) act.tries--
+    flying.add(act.id)
+    keep(act)
+    const answer = (await answerOf({ act: act.name, input: act.input, once: { id: act.id, left, who: act.who } }).catch(e => {
+      if (unsent(e)) act.tries--
       return null
-    })
-    const answer = (await Promise.race([reply, late])) as Reply<unknown> | null
-    return typeof answer?.ok === "boolean" && !(!answer.ok && answer.code === "loading") ? answer : null
+    })) as Reply<unknown> | null
+    if (closed || sent !== round) return
+    flying.delete(act.id)
+    if (typeof answer?.ok !== "boolean" || (!answer.ok && answer.code === "loading")) {
+      keep(act)
+      return again()
+    }
+    queue = queue.filter(a => a !== act)
+    owned.delete(act.id)
+    forget(act.id)
+    // an act of another person is refused by the server; this one is not told about it
+    if (act.who === who) settle(act.name, act.id, act.input, answer)
+    void send()
+  }
+
+  /** Takes over what a reload, or a component that is gone, left unanswered. */
+  let hidden: Kept[] = []
+  function take() {
+    const left = kept().filter(a => !owned.has(a.id))
+    if (!left.length) return
+    const mine = left.filter(a => a.name in spec.acts && a.who !== null)
+    for (const a of left) if (!mine.includes(a)) forget(a.id)
+    // nobody knows whose it is: not sent, and not in silence
+    if (left.some(a => a.who === null)) error.value = words.offline
+    for (const a of mine) owned.add(a.id)
+    queue = [...mine, ...queue]
+    hidden.push(...mine)
+    show()
+    void send()
+  }
+
+  /** An act taken over is shown to its own person only. */
+  function show() {
+    if (who === null) return
+    for (const a of hidden) if (a.who === who) begin(a.name, a.id, a.input)
+    hidden = []
+  }
+
+  /** The connection is gone, and with it every answer that was on its way. */
+  function broken(event: Event) {
+    if ((event as CustomEvent<{ kind?: string } | null>).detail?.kind !== "error") return
+    round++
+    ready = asking = false
+    flying.clear()
+    for (const [id, { name }] of [...waiting]) if (!spec.acts[name].once) finish(id, failed())
+    again()
   }
 
   // ---- calls ----
@@ -153,9 +237,14 @@ export function useScreen<P extends object, A extends Acts, S extends object>(
     if (reply.ok) {
       error.value = null
       after[name]?.(reply.data, input)
-    } else if (reply.code !== "cancelled" && !waiting.get(id)?.quiet) error.value = reply.error
+    } else if (reply.code !== "cancelled" && !waiting.get(id)?.quiet) error.value = reply.error || words.refused
     waiting.get(id)?.resolve(reply)
     waiting.delete(id)
+  }
+
+  function finish(id: string, reply: Reply<unknown>) {
+    const act = waiting.get(id)
+    if (act) settle(act.name, id, act.input, reply)
   }
 
   function call(name: string, input: object, { cancel, quiet }: Options = {}): Promise<Reply<unknown>> {
@@ -163,21 +252,24 @@ export function useScreen<P extends object, A extends Acts, S extends object>(
     const result = new Promise<Reply<unknown>>(resolve => waiting.set(id, { name, input, quiet, resolve }))
     begin(name, id, input)
     if (spec.acts[name].once) {
-      keep([...queue, { id, who, name, input, till: Date.now() + TTL, tries: 0 }])
-      void next()
+      const act = { id, who, name, input, till: Date.now() + TTL, tries: 0 }
+      owned.add(id)
+      queue.push(act)
+      keep(act)
+      void send()
       return result
     }
     cancel?.addEventListener("abort", () => void push({ cancel: id }).catch(() => null))
     push({ act: name, input, id })
-      .catch(offline)
-      .then((reply: Reply<unknown> & { later?: string }) => reply.later || settle(name, id, input, reply))
+      .catch(failed)
+      .then((reply: Reply<unknown> & { later?: string }) => {
+        if (reply.later) setTimeout(() => finish(id, failed()), LONG)
+        else finish(id, reply)
+      })
     return result
   }
 
-  useLiveEvent<{ id: string; reply: Reply<unknown> }>("ash:done", ({ id, reply }) => {
-    const act = waiting.get(id)
-    if (act) settle(act.name, id, act.input, reply)
-  })
+  useLiveEvent<{ id: string; reply: Reply<unknown> }>("ash:done", ({ id, reply }) => finish(id, reply))
 
   const act = Object.fromEntries(
     Object.keys(spec.acts).map(name => {
@@ -188,17 +280,23 @@ export function useScreen<P extends object, A extends Acts, S extends object>(
   ) as { [K in keyof A]: Act<A[K]["input"], A[K]["data"]> }
 
   /** The screen's own state: the data that reads it comes back with the answer. */
-  const set = (state: Partial<S>) => push({ set: state }).catch(offline) as Promise<{ ok: boolean }>
+  const set = (state: Partial<S>) => push({ set: state }).catch(failed) as Promise<{ ok: boolean }>
 
   onMounted(() => {
-    // what a reload or a lost connection left unanswered
-    keep(kept().filter(a => a.name in spec.acts && a.who !== null))
-    for (const a of queue) begin(a.name, a.id, a.input)
-    void next()
+    who = document.querySelector<HTMLMetaElement>('meta[name="ash-who"]')?.content || null
+    // known from the page: the first act goes at once, a page that is left cannot send it later
+    ready = who !== null
+    window.addEventListener("phx:page-loading-start", broken)
+    mounted.add(take)
+    take()
   })
   onBeforeUnmount(() => {
     closed = true
     clearTimeout(timer)
+    window.removeEventListener("phx:page-loading-start", broken)
+    mounted.delete(take)
+    for (const a of queue) owned.delete(a.id)
+    for (const other of mounted) other()
   })
 
   return { data, act, set, error, pending }

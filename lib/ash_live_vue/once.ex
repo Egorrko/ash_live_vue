@@ -5,7 +5,7 @@ defmodule AshLiveVue.Once do
   The number of the act, its changes and its answer are written in one transaction. A repeat gets
   the first answer; a refusal is kept too, so a late first copy does nothing after it. A number
   belongs to its person. Only the database is covered: an act that sends a letter or starts a
-  process outside the transaction may not be `once`.
+  process outside the transaction may not be `once`. An `after_transaction` hook is refused.
 
       defmodule MyApp.Repo.Migrations.OnceMarks do
         use Ecto.Migration
@@ -41,7 +41,11 @@ defmodule AshLiveVue.Once do
     case once do
       %{"id" => id, "left" => left, "who" => ^owner} when is_binary(owner) and is_number(left) ->
         work = if left > 0, do: work, else: fn -> {:error, %Late{}} end
-        mark(resource, [owner, Ecto.UUID.dump!(id)], work, refusal)
+
+        case Ecto.UUID.dump(id) do
+          {:ok, id} -> mark(resource, [owner, id], work, refusal)
+          :error -> refusal.(%Late{})
+        end
 
       _ ->
         refusal.(%Late{})

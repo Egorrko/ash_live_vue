@@ -66,6 +66,7 @@ defmodule AshLiveVue.Gen do
         do: notifier!(r)
 
     acts = for a <- acts, do: module.__ash_act__(to_string(a))
+    Enum.each(acts, &Act.check!/1)
     var = String.replace(name, ~r/^[A-Z]/, &String.downcase/1)
 
     text = """

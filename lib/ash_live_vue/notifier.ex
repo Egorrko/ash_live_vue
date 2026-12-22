@@ -4,6 +4,9 @@ defmodule AshLiveVue.Notifier do
 
   The message names the resource and the ids of the record (its own and those of its
   `belongs_to`), nothing else. Each screen reads the data again under its own person's rights.
+
+  It hears what Ash tells. Not told: `Ash.bulk_*` without `notify?: true`, an action inside
+  `Repo.transaction` (take `Ash.transact`), SQL and the cascades of the database.
   """
   use Ash.Notifier
 

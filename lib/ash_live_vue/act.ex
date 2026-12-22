@@ -2,14 +2,16 @@ defmodule AshLiveVue.Act do
   @moduledoc false
   # One call of the page: its input -> the Ash action -> `%{ok: true, data: _}` or a refusal.
 
-  alias AshLiveVue.{Once, Type}
+  require Logger
+
+  alias AshLiveVue.{NoAct, Once, Type}
 
   defstruct [:name, :resource, :action, opts: []]
 
   def run(act, input, assigns, once \\ nil) do
     work = fn ->
       with {:ok, input} <- input(act, input),
-           {:ok, result} <- call(act, add(act, input, assigns), assigns[:current_user]),
+           {:ok, result} <- call(act, add(act, input, assigns), assigns[:current_user], once),
            {:ok, shown} <- show(act, result, assigns) do
         {:ok, answer(act, shown)}
       end
@@ -23,7 +25,32 @@ defmodule AshLiveVue.Act do
         {:error, error} -> refusal(act, error)
       end
     end
+  rescue
+    error ->
+      Logger.error(
+        "act #{inspect(act.name)} raised: " <> Exception.format(:error, error, __STACKTRACE__),
+        crash_reason: {error, __STACKTRACE__}
+      )
+
+      refusal(act, unknown())
   end
+
+  @doc "The socket after `:then`. It runs after the commit: its failure is no refusal of the act."
+  def then(%{opts: opts} = act, data, socket) do
+    if f = opts[:then], do: f.(data, socket), else: socket
+  rescue
+    error ->
+      Logger.error(
+        ":then of act #{inspect(act.name)} raised: " <>
+          Exception.format(:error, error, __STACKTRACE__),
+        crash_reason: {error, __STACKTRACE__}
+      )
+
+      socket
+  end
+
+  @doc "An error that says nothing of its cause."
+  def unknown, do: Ash.Error.Unknown.exception(errors: [])
 
   def owner(%{current_user: %{id: id}}), do: id
   def owner(_assigns), do: nil
@@ -48,6 +75,7 @@ defmodule AshLiveVue.Act do
 
   defp code(%{code: code}) when is_atom(code) and code != nil, do: to_string(code)
   defp code(%Ash.Error.Unknown.UnknownError{error: error}), do: code(error)
+  defp code(%NoAct{}), do: "no_act"
   defp code(%Ash.Error.Forbidden{}), do: "forbidden"
   defp code(%Ash.Error.Query.NotFound{}), do: "gone"
   defp code(%{errors: [error | _]}), do: code(error)
@@ -73,13 +101,57 @@ defmodule AshLiveVue.Act do
 
   def record?(act), do: action(act).type in [:update, :destroy]
 
+  @doc "Raises for an act that cannot work as declared."
+  def check!(%{resource: resource, opts: opts} = act) do
+    action = action(act)
+
+    changes =
+      for %{change: {module, _}} <- Ash.Resource.Info.action_changes(resource, action), do: module
+
+    wrong =
+      cond do
+        Ash.Resource.Info.authorizers(resource) == [] ->
+          "#{inspect(resource)} has no authorizer: anybody could call it"
+
+        opts[:async] && opts[:once] ->
+          "async: true and once: true do not go together"
+
+        opts[:async] && opts[:then] ->
+          "async: true and :then do not go together"
+
+        # a repeat gets the answer back from JSON, with other keys than the first had
+        opts[:once] && opts[:then] ->
+          "once: true and :then do not go together, the page's `after` does it"
+
+        opts[:once] && Ash.Resource.Change.AfterTransaction in changes ->
+          once_hook(act)
+
+        true ->
+          nil
+      end
+
+    if wrong, do: raise(ArgumentError, "act #{inspect(act.name)}: #{wrong}")
+  end
+
+  # the hook would run inside the transaction of `AshLiveVue.Once`, before anything is committed
+  defp once_hook(act),
+    do: "once: true, but #{inspect(act.resource)}.#{act.action} has an after_transaction hook"
+
   defp input(act, given) do
     known = Map.new(inputs(act), &{camel(&1.name), &1.name})
     known = if record?(act), do: Map.put(known, "id", :id), else: known
 
     case Map.keys(given) -- Map.keys(known) do
       [] ->
-        {:ok, Map.new(given, fn {k, v} -> {known[k], v} end)}
+        # a map would find a record by another field
+        if record?(act) and not (is_binary(given["id"]) or is_integer(given["id"])),
+          do:
+            {:error,
+             Ash.Error.Invalid.InvalidPrimaryKey.exception(
+               resource: act.resource,
+               value: given["id"]
+             )},
+          else: {:ok, Map.new(given, fn {k, v} -> {known[k], v} end)}
 
       [unknown | _] ->
         {:error,
@@ -97,7 +169,7 @@ defmodule AshLiveVue.Act do
 
   ## call
 
-  defp call(act, input, actor) do
+  defp call(act, input, actor, once) do
     %{resource: resource, action: name} = act
     # `:add` may fill in an argument with `public?: false`; the page cannot (`inputs/1`)
     private = for a <- action(act).arguments, not a.public?, do: a.name
@@ -106,15 +178,23 @@ defmodule AshLiveVue.Act do
 
     case action(act).type do
       :create ->
-        resource |> Ash.Changeset.for_create(name, input, opts) |> Ash.create()
+        resource
+        |> Ash.Changeset.for_create(name, input, opts)
+        |> hooks!(act, once)
+        |> Ash.create()
 
       :update ->
         with {:ok, record, input} <- record(act, input, opts),
-             do: record |> Ash.Changeset.for_update(name, input, opts) |> Ash.update()
+             do:
+               record
+               |> Ash.Changeset.for_update(name, input, opts)
+               |> hooks!(act, once)
+               |> Ash.update()
 
       :destroy ->
         with {:ok, record, input} <- record(act, input, opts),
-             changeset = Ash.Changeset.for_destroy(record, name, input, opts),
+             changeset =
+               record |> Ash.Changeset.for_destroy(name, input, opts) |> hooks!(act, once),
              {:ok, gone} <- Ash.destroy(changeset, return_destroyed?: true),
              # what is gone is told only when the screen asks for it
              do: {:ok, if(act.opts[:show], do: gone)}
@@ -123,14 +203,26 @@ defmodule AshLiveVue.Act do
         resource |> Ash.Query.for_read(name, input, opts) |> Ash.read()
 
       :action ->
-        with :ok <- resource |> Ash.ActionInput.for_action(name, input, opts) |> Ash.run_action(),
+        with :ok <-
+               resource
+               |> Ash.ActionInput.for_action(name, input, opts)
+               |> hooks!(act, once)
+               |> Ash.run_action(),
              do: {:ok, nil}
     end
   end
 
+  # hooks that a change adds are known only now (`check!/1` sees the declared ones)
+  defp hooks!(%{after_transaction: [_ | _]}, act, once) when once != nil,
+    do: raise(ArgumentError, once_hook(act))
+
+  defp hooks!(changeset, _act, _once), do: changeset
+
   defp record(act, input, opts) do
     {id, input} = Map.pop(input, :id)
-    opts = Keyword.take(opts, [:actor]) ++ if(read = act.opts[:read], do: [action: read], else: [])
+
+    opts =
+      Keyword.take(opts, [:actor]) ++ if(read = act.opts[:read], do: [action: read], else: [])
 
     with {:ok, record} <- Ash.get(act.resource, id, opts),
          do: {:ok, record, input}
