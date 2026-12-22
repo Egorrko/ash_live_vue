@@ -59,7 +59,7 @@ defmodule AshLiveVue do
     * `:value` - result -> what the entry keeps of it
     * `:show` - entries -> the value of the assign, when it is not the map itself
     * `:keep` - the old value stays on screen while another query takes its place
-    * `:runner` - see `AshLiveVue.Run`
+    * `:runner` - see `AshLiveVue.Run`, also for entries of the application's own (`:ids`, `:next`)
 
   ## Beside them
 
@@ -137,7 +137,14 @@ defmodule AshLiveVue do
     end
   end
 
-  defmacro run(name, start, opts \\ []) do
+  @doc "Declares long queries (`AshLiveVue.Run`)."
+  defmacro run(name, start_or_opts, opts \\ [])
+
+  defmacro run(name, opts, []) when is_list(opts) do
+    quote do: part(AshLiveVue.Run, unquote(name), unquote(opts))
+  end
+
+  defmacro run(name, start, opts) do
     quote do: part(AshLiveVue.Run, unquote(name), [start: unquote(start)] ++ unquote(opts))
   end
 
