@@ -109,11 +109,11 @@ defmodule AshLiveVue.Act do
         resource |> Ash.Changeset.for_create(name, input, opts) |> Ash.create()
 
       :update ->
-        with {:ok, record, input} <- record(resource, input, opts),
+        with {:ok, record, input} <- record(act, input, opts),
              do: record |> Ash.Changeset.for_update(name, input, opts) |> Ash.update()
 
       :destroy ->
-        with {:ok, record, input} <- record(resource, input, opts),
+        with {:ok, record, input} <- record(act, input, opts),
              changeset = Ash.Changeset.for_destroy(record, name, input, opts),
              {:ok, gone} <- Ash.destroy(changeset, return_destroyed?: true),
              # what is gone is told only when the screen asks for it
@@ -128,10 +128,11 @@ defmodule AshLiveVue.Act do
     end
   end
 
-  defp record(resource, input, opts) do
+  defp record(act, input, opts) do
     {id, input} = Map.pop(input, :id)
+    opts = Keyword.take(opts, [:actor]) ++ if(read = act.opts[:read], do: [action: read], else: [])
 
-    with {:ok, record} <- Ash.get(resource, id, Keyword.take(opts, [:actor])),
+    with {:ok, record} <- Ash.get(act.resource, id, opts),
          do: {:ok, record, input}
   end
 

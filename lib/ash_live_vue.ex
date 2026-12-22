@@ -33,6 +33,8 @@ defmodule AshLiveVue do
     * `:refused` - the words for a refusal by a policy; read at each call, so `t("...")` fits;
       `use AshLiveVue, refused: t("...")` for every act that has none
     * `:add` - assigns -> inputs that the server fills in; the page neither sees nor sends them
+    * `:read` - the read action that finds the record, when the primary one does not see it
+      (an archived one)
     * `:show` - (result, assigns) -> the answer for the page, when the result itself is not one;
       `{:error, error}` refuses; of a destroy, the result is the record that is gone
     * `:returns` - the type of the answer: `{type, constraints}` of Ash, or `{:ts, "Row[]", "@/lib/rows"}`
@@ -64,6 +66,8 @@ defmodule AshLiveVue do
   ## Beside them
 
   `handle_event`, `handle_info` and `handle_async` of the screen work as without the library.
+  An event named as an act does not reach `handle_event`: a page opened before the deploy that
+  made it an act gets a refusal.
   A kind of declaration of the application's own: `AshLiveVue.Kind`.
 
   ## config
@@ -298,9 +302,12 @@ defmodule AshLiveVue do
   defp handle_event("ash", _params, socket),
     do: {:halt, %{ok: false, code: "bad_event", error: ""}, socket}
 
-  # an event of a page older than this server: refused, where the screen has no handler of its own
-  defp handle_event(_event, _params, socket) do
-    if function_exported?(screen(socket), :handle_event, 3),
+  # an event of a page older than this server: refused, where the screen has no handler of its
+  # own; one named as an act is the event that the act took the place of
+  defp handle_event(event, _params, socket) do
+    screen = screen(socket)
+
+    if function_exported?(screen, :handle_event, 3) and screen.__ash_act__(event) == nil,
       do: {:cont, socket},
       else: {:halt, %{ok: false, code: "no_act", error: ""}, socket}
   end
