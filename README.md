@@ -3,6 +3,9 @@
 A LiveView whose Vue screen reads data and calls Ash actions, with no `handle_event`.
 It is to [LiveVue](https://hex.pm/packages/live_vue) what AshPhoenix is to HEEx.
 
+**An early version.** One application runs on it. Names and options still change without a
+deprecation, and no support is promised. Depend on an exact commit.
+
 ```elixir
 defmodule MyAppWeb.TeamsLive do
   use MyAppWeb, :live_view
@@ -29,15 +32,45 @@ await act.rename_team({ id, name })
   TypeScript); the server checks again.
 - `instant`: the change is shown at once and taken back on a refusal.
 - `once`: the call survives a lost connection and a reload, and is carried out once.
-- `run`: a long query, or an answer that comes in parts and may be stopped.
+- `run`: a long query, or an answer that comes in parts; the page may stop it or ask for more.
 - `upload`: a picked file with its progress and cancel, given to an act by `files:`.
 
 The options are in the docs of `AshLiveVue`. An event of the screen's own is still possible with
 `handle_event`.
 
+## Install
+
+It needs Ash, LiveVue and, for `once`, AshPostgres.
+
+```elixir
+# mix.exs
+compilers: Mix.compilers() ++ [:ash_live_vue],
+ash_live_vue: [out: "assets/lib/screens"],
+deps: [{:ash_live_vue, github: "Egorrko/ash_live_vue", ref: "<commit>"}]
+
+# config/config.exs
+config :ash_live_vue, pubsub: MyApp.PubSub, repo: MyApp.Repo
+
+# each resource that a screen's data depends on
+use Ash.Resource, notifiers: [AshLiveVue.Notifier], authorizers: [Ash.Policy.Authorizer]
+```
+
+For `once`: a migration that calls `AshLiveVue.Once.create_table()`, and in the root layout
+
+```heex
+<meta :if={assigns[:current_user]} name="ash-who" content={@current_user.id} />
+```
+
+Commit the generated files: the front end then builds and type-checks without Elixir.
+
+## Tests
+
+`mix test` covers the rules shared with the browser. The tests of the screens (rights, `once`,
+`run`, `upload`) still live in the application it came from and are to move here, so a change of
+that part cannot be checked from this repository yet.
+
 ## Not covered
 
 - Streams and pushes from the server; an upload past the server, straight to a storage.
-- An action on a process rather than a table: `once` keeps its marks in the database. A sketch by
-  a neighbouring project is in `drafts/live-acts.patch`; it is not merged.
+- An action on a process rather than a table: `once` keeps its marks in the database.
 - A change made in a raw `Ash.DataLayer.transaction` is not announced; use `Ash.transaction`.

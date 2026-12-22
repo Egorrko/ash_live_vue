@@ -9,6 +9,7 @@ defmodule AshLiveVue.MixProject do
       elixirc_paths: if(Mix.env() == :test, do: ["lib", "test/support"], else: ["lib"]),
       deps: deps(),
       description: "Everything a person does on a Vue screen is an Ash action",
+      source_url: "https://github.com/Egorrko/ash_live_vue",
       package: [licenses: ["MIT"], files: ~w(lib priv mix.exs README.md LICENSE)]
     ]
   end
