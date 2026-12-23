@@ -39,6 +39,13 @@ await act.rename_team({ id, name })
 - `run`: a long query, or an answer that comes in parts; the page may stop it or ask for more.
 - `upload`: a picked file with its progress and cancel, given to an act by `files:`.
 
+An embedded resource or a union that an act takes or answers has its type in `types.ts`, declared
+once, with its limits as constants (`mix help compile.ash_live_vue`):
+
+```ts
+import { columnLimits, type Column, type ColumnInput } from "@/lib/screens/types"
+```
+
 A mistake in a declaration stops `mix compile` with its place and what would be right:
 
 ```

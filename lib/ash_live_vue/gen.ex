@@ -1,28 +1,42 @@
 defmodule AshLiveVue.Gen do
   @moduledoc false
-  # A screen -> its typed client, `<out>/teams-live.ts`; beside them the runtime of the page.
+  # A screen -> its typed client, `<out>/teams-live.ts`; beside them the types that have a name
+  # (`AshLiveVue.Types`) and the runtime of the page.
 
-  alias AshLiveVue.{Act, Check, Mistake, Type, Was}
+  alias AshLiveVue.{Act, Check, Mistake, Type, Types, Was}
 
   @head "// Written by ash_live_vue on `mix compile`. Do not edit.\n"
 
   def screen_name(module), do: module |> Module.split() |> List.last()
 
-  @doc "Writes the clients of `screens` to `out`; returns `[{module, mistake}]` of what is wrong."
-  def write(screens, out) do
+  @doc """
+  Writes the clients of `screens` and the `types` of the application to `out`; returns
+  `[{module, mistake}]` of what is wrong.
+  """
+  def write(screens, out, types \\ []) do
     File.mkdir_p!(out)
+    given = types |> Types.given() |> Map.keys()
 
-    {files, problems} =
-      Enum.reduce(screens, {runtime(), []}, fn module, {files, problems} ->
-        case build(module) do
-          {:ok, {name, text}} ->
+    {clients, problems} =
+      Enum.reduce(screens, {[], []}, fn module, {clients, problems} ->
+        case build(module, given) do
+          {:ok, client} ->
             # a screen with nothing to call needs no client
-            {if(calls?(module), do: Map.put(files, name, text), else: files), problems}
+            {if(calls?(module), do: clients ++ [client], else: clients), problems}
 
           {:error, mistakes} ->
-            {files, problems ++ Enum.map(mistakes, &{module, &1})}
+            {clients, problems ++ Enum.map(mistakes, &{module, &1})}
         end
       end)
+
+    {files, more} =
+      case Types.mistakes(types) do
+        [] -> named(clients, types)
+        mistakes -> {%{}, mistakes}
+      end
+
+    problems = problems ++ Enum.map(more, &{nil, &1})
+    files = Map.merge(runtime(), files)
 
     for {name, text} <- files,
         path = Path.join(out, name),
@@ -39,9 +53,20 @@ defmodule AshLiveVue.Gen do
     problems
   end
 
-  defp build(module) do
+  # the files with the names of their types: a name depends on all of them
+  defp named(clients, types) do
+    taken = for c <- clients, {:ts, type, _} <- c.imports, name <- names(type), do: name
+    types = Types.new(Enum.map(clients, & &1.body), types, taken)
+    files = Map.new(clients, &finish(&1, types))
+    own = Types.file(types)
+    {if(own, do: Map.put(files, "types.ts", @head <> own), else: files), []}
+  rescue
+    error in ArgumentError -> {%{}, [Mistake.new(nil, Exception.message(error))]}
+  end
+
+  defp build(module, given) do
     case Check.mistakes(module) do
-      [] -> {:ok, file(module)}
+      [] -> {:ok, client(module, given)}
       mistakes -> {:error, mistakes}
     end
   rescue
@@ -82,7 +107,24 @@ defmodule AshLiveVue.Gen do
     }
   end
 
+  @doc "The client of one screen, `{name, text}`."
   def file(module) do
+    client = client(module, [])
+    finish(client, Types.new([client.body]))
+  end
+
+  defp finish(%{file: file, module: module, imports: imports, body: body}, types) do
+    text = """
+    #{@head}// The acts of #{inspect(module)}.
+    import type { ScreenSpec } from "./screen"
+    #{imports(imports ++ Types.imports(body, types))}
+    #{Types.resolve(body, types)}\
+    """
+
+    {file, text}
+  end
+
+  defp client(module, given) do
     %{name: name, acts: acts, state: state, parts: parts} = module.__ash_screen__()
 
     acts = for a <- acts, do: module.__ash_act__(to_string(a))
@@ -100,12 +142,12 @@ defmodule AshLiveVue.Gen do
 
     var = String.replace(name, ~r/^[A-Z]/, &String.downcase/1)
 
-    text = """
-    #{@head}// The acts of #{inspect(module)}.
-    import type { ScreenSpec } from "./screen"
-    #{imports(Enum.map(acts, & &1.opts[:returns]) ++ Enum.map(state, &elem(module.__ash_state__(&1), 1)[:type]) ++ Keyword.values(asks))}
+    states = Enum.map(state, &elem(module.__ash_state__(&1), 1)[:type])
+    imports = Enum.map(acts, & &1.opts[:returns]) ++ states ++ Keyword.values(asks)
+
+    body = """
     export type #{name}Acts = {
-    #{Enum.map_join(acts, "\n", &act_type/1)}
+    #{Enum.map_join(acts, "\n", &act_type(&1, given))}
     }
     export type #{name}State = #{state_type(module, state)}
     #{asks_line}
@@ -117,7 +159,7 @@ defmodule AshLiveVue.Gen do
     }
     """
 
-    {dashed(name) <> ".ts", text}
+    %{file: dashed(name) <> ".ts", module: module, imports: imports, body: body}
   end
 
   defp stops_type([]), do: "never"
@@ -133,7 +175,8 @@ defmodule AshLiveVue.Gen do
     "{ #{fields} }"
   end
 
-  defp imports(types) do
+  @doc false
+  def imports(types) do
     for({:ts, type, from} <- types, from != nil, name <- names(type), do: {from, name})
     |> Enum.uniq()
     |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
@@ -143,34 +186,37 @@ defmodule AshLiveVue.Gen do
   end
 
   # the names of a type to import: `Record<string, Row[]>` asks for `Row`
-  defp names(type) do
+  def names(type) do
     ~r/\b[A-Z]\w*/
     |> Regex.scan(type)
     |> List.flatten()
     |> Enum.reject(&(&1 in ~w(Record Array Partial Pick Omit Readonly Map Set Date)))
   end
 
-  defp act_type(act) do
+  defp act_type(act, given) do
     fields =
       case fields(act) do
         [] -> ""
         names -> "; fields: #{Enum.map_join(names, " | ", &inspect/1)}"
       end
 
-    "  #{act.name}: { input: #{input_type(act)}; data: #{data_type(act)}#{fields} }"
+    "  #{act.name}: { input: #{input_type(act, given)}; data: #{data_type(act, given)}#{fields} }"
   end
 
   # what `useEdit` compares with the record
   defp fields(act), do: for(field <- Was.fields(act), do: Act.camel(field.name))
 
-  defp input_type(act) do
+  defp input_type(act, given) do
     action = Act.action(act)
     id = if Act.record?(act), do: ["id: string"], else: []
 
     inputs =
       for i <- Act.inputs(act) do
         optional = if Check.required?(action, i), do: "", else: "?"
-        ts = i.type |> Type.ts(i.constraints) |> Type.nullable(i.allow_nil?)
+
+        ts =
+          i.type |> Type.ts(i.constraints, side: :in, given: given) |> Type.nullable(i.allow_nil?)
+
         "#{Act.camel(i.name)}#{optional}: #{ts}"
       end
 
@@ -180,12 +226,22 @@ defmodule AshLiveVue.Gen do
     end
   end
 
-  defp data_type(act) do
+  defp data_type(act, given) do
     case Act.returns(act) do
-      nil -> "null"
-      :id -> "{ id: string }"
-      {:ts, type, _from} -> type
-      {type, constraints} -> type |> Type.ts(constraints) |> Type.nullable(Act.empty?(act))
+      nil ->
+        "null"
+
+      :id ->
+        "{ id: string }"
+
+      {:ts, type, _from} ->
+        type
+
+      {type, constraints} ->
+        type
+        |> Ash.Type.get_type()
+        |> Type.ts(constraints, side: :out, given: given)
+        |> Type.nullable(Act.empty?(act))
     end
   end
 
@@ -214,12 +270,13 @@ defmodule AshLiveVue.Gen do
   end
 
   # the keys in one order: the file changes only when the action does
-  defp json(%{} = map) when not is_struct(map) do
+  @doc false
+  def json(%{} = map) when not is_struct(map) do
     map = map |> Enum.map(fn {k, v} -> {to_string(k), v} end) |> Enum.sort()
     "{ #{Enum.map_join(map, ", ", fn {k, v} -> "#{Jason.encode!(k)}: #{json(v)}" end)} }"
   end
 
-  defp json(value), do: Jason.encode!(value)
+  def json(value), do: Jason.encode!(value)
 
   defp state_type(_module, []), do: "Record<string, never>"
 

@@ -115,6 +115,11 @@ const form = useNew(act.create_task, () => ({ title: "" }))
   (`relate_actor`) or with `add: &%{board_id: &1.board.id}` and `hide: [:board_id]`.
 - A create or an update answers `{ id }`, a destroy `null`. Read the rest from `data`. When the page
   needs another answer: `show: &row/2` with `returns: {:ts, "Row", "@/lib/rows"}`.
+- The type of an embedded resource, a union or an enum inside of them is in `@/lib/screens/types`: `X` is
+  got, `XInput` sent, `xLimits` has `min`, `max`, `max_length`, `one_of` by field. Do not write it or a
+  limit again by hand. Its keys are those of the attributes (`page_size`). One that no act names goes
+  into `types:` of `ash_live_vue` in `mix.exs`, as does a type with its own `cast_input`:
+  `{MyApp.Money, {:ts, "Money", "@/lib/money"}}`; without that it is `unknown`.
 - Never edit `assets/lib/screens/`: it is written by `mix compile` and committed.
 
 ## A form for a new record
@@ -146,6 +151,8 @@ if ((await form.save()).ok) open.value = false
 
 Always with `useEdit`, never with a copy of the record made by hand: a copy sends every field, and
 writes over what another person has saved since the form was opened. The act needs nothing for it.
+A field of an embedded resource, a union or a map is not compared, and `act.<name>.fields` is without
+it: such a document is guarded by a revision of its own, in the action.
 
 ```vue
 <script setup lang="ts">
