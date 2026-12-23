@@ -22,9 +22,15 @@ defmodule AshLiveVue.MixProject do
       {:phoenix_live_view, "~> 1.1"},
       {:ecto_sql, "~> 3.0"},
       {:ash_postgres, "~> 2.0", only: [:dev, :test]},
+      # LiveVue with the fixes of our fork; the library itself runs on 1.2.3 of Hex too
+      {:live_vue,
+       github: "Egorrko/live_vue",
+       ref: "6e2ee3c4b2d26aabe9b3473dbd2344f962951d90",
+       override: true,
+       only: [:dev, :test]},
       {:live_vue_contract,
        github: "Egorrko/live_vue_contract",
-       ref: "a29f636108195b0b24685ea6325bde46ea55cf5d",
+       ref: "35520f856fe774f016592150fdea434927abf98a",
        only: [:dev, :test]},
       {:simple_sat, "~> 0.1", only: [:dev, :test]},
       {:lazy_html, ">= 0.1.0", only: :test}

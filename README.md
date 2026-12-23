@@ -76,7 +76,11 @@ It needs Ash, LiveVue and, for `once`, AshPostgres.
 # mix.exs
 compilers: Mix.compilers() ++ [:ash_live_vue],
 ash_live_vue: [out: "assets/lib/screens"],
-deps: [{:ash_live_vue, github: "Egorrko/ash_live_vue", ref: "<commit>"}]
+deps: [
+  {:ash_live_vue, github: "Egorrko/ash_live_vue", ref: "<commit>"},
+  # LiveVue 1.2.3 with fixes: no update is lost or applied twice while a call waits for its answer
+  {:live_vue, github: "Egorrko/live_vue", ref: "6e2ee3c4b2d26aabe9b3473dbd2344f962951d90", override: true}
+]
 
 # config/config.exs
 config :ash_live_vue, pubsub: MyApp.PubSub, repo: MyApp.Repo

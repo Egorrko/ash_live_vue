@@ -80,8 +80,9 @@ const form = useNew(act.create_task, () => ({ title: "" }))
   effect goes into the action (validation, policy, change), not into the LiveView or the Vue file.
 - The screen reads `data.x` in Vue, not `props.x`: `data` has the `instant` changes in it. `props` is
   what the server has confirmed. A form is `useNew` or `useEdit` (below), never a copy of `props` by hand.
-- Props are changed in place: `watch(() => props.task, ...)` is not called when a field of the task
-  changes. Watch the field (`() => props.task.title`), or give `{ deep: true }`.
+- What has changed in the props is a new object, so `watch(() => props.task, ...)` is called when a
+  field of the task changes. An object kept from `setup` (`const task = props.task`) stays as it was:
+  read `props.task` where it is used, or `computed`.
 - Call `AshLiveVue.load(socket)` once in `mount`. After that never assign a `data` name yourself: it is
   read again when a resource or an assign named in `on:` changes. An assign changed in
   `handle_params` is told with `AshLiveVue.refresh(socket, [:filter])`.
@@ -288,7 +289,7 @@ end
 ```
 
 What the page shows is in its props, not in the HTML: `LiveVue.Test.get_vue(view, name: "Tasks").props`,
-with `config :live_vue, enable_props_diff: false` in `config/test.exs`.
+with `config :live_vue, track_client_props: true` in `config/test.exs`.
 
 `act/3` takes the keys of the page (`teamId`) and gives its answer. What the page saw goes beside it, a
 list for each field: `act(view, :update_task, %{id: id, title: "b"}, %{"was" => %{title: ["a"]}})`. Test each act once for a person who

@@ -399,7 +399,7 @@ export function useEdit<
 >(act: Act<I, T, F> & Compares<F>, record: () => R | null | undefined) {
   const edit = ref<Edit | null>(null)
 
-  /** the fields of the record one by one: the data is mended in place */
+  /** the fields of the record one by one: one that is mended in place is seen too */
   function seen() {
     const now = record() as Record<string, unknown> | null | undefined
     if (!now) return null
