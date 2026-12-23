@@ -386,6 +386,26 @@ defmodule AshLiveVue.RightsTableTest do
       end
     end
 
+    test "later, and is dead before it is asked: what it died of is known", ctx do
+      opened = opening(ctx.conn, %{"breaks" => ctx.other.id, "how" => "later"})
+
+      open = fn screen, person ->
+        with {:ok, view, _html} = page <- opened.(screen, person) do
+          if person && person.id == ctx.other.id do
+            ref = Process.monitor(view.pid)
+            assert_receive {:DOWN, ^ref, :process, _pid, _why}, 5_000
+          end
+
+          page
+        end
+      end
+
+      capture_log(fn ->
+        assert failed(ctx.path, Keyword.put(ctx.opts, :open, open)) =~
+                 "other cannot open #{inspect(Papers)}: ** (RuntimeError) the page is broken"
+      end)
+    end
+
     test "as not found: it has sent the person away", ctx do
       open = opening(ctx.conn, %{"breaks" => ctx.other.id, "how" => "404"})
       update(ctx.path, Keyword.put(ctx.opts, :open, open))

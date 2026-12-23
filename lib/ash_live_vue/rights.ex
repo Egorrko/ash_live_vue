@@ -59,7 +59,7 @@ defmodule AshLiveVue.Rights do
   refuse as `invalid`, test them on the action. What an action does outside this database is not taken
   back. `once:` and `then:` are left out, and nothing is announced to other screens.
   """
-  alias AshLiveVue.{Act, Mistake, Upload}
+  alias AshLiveVue.{Act, Deaths, Mistake, Upload}
 
   @sent_away [:redirect, :live_redirect]
 
@@ -157,26 +157,22 @@ defmodule AshLiveVue.Rights do
   ## the screen as a person has it: its on_mount, its mount, its data
 
   # {:ok, assigns}, :sent_away or {:raised, text}
-  defp page(open, screen, person, left \\ 5) do
+  defp page(open, screen, person) do
     # a LiveView that dies takes the test with it, also a moment later: it is let go of. The
     # supervisor of the test stays: the first page would start it
     {:ok, _pid} = ExUnit.fetch_test_supervisor()
     trap = Process.flag(:trap_exit, true)
     linked = links()
 
-    result =
-      try do
-        open.(screen, person) |> assigns()
-      catch
-        :throw, :too_late when left > 0 -> :too_late
-        kind, reason -> died(kind, reason, __STACKTRACE__)
-      after
-        Enum.each(links() -- linked, &Process.unlink/1)
-        forget_exits(Map.new(linked, &{&1, true}))
-        Process.flag(:trap_exit, trap)
-      end
-
-    if result == :too_late, do: page(open, screen, person, left - 1), else: result
+    try do
+      Deaths.watched(fn deaths -> open.(screen, person) |> assigns(deaths) end)
+    catch
+      kind, reason -> died(kind, reason, __STACKTRACE__)
+    after
+      Enum.each(links() -- linked, &Process.unlink/1)
+      forget_exits(Map.new(linked, &{&1, true}))
+      Process.flag(:trap_exit, trap)
+    end
   end
 
   defp links do
@@ -192,37 +188,28 @@ defmodule AshLiveVue.Rights do
     end
   end
 
-  defp assigns({:ok, view, _html}) do
-    {:ok, asked(view)}
-  end
+  defp assigns({:ok, view, _html}, deaths), do: {:ok, asked(view, deaths)}
+  defp assigns({:error, {kind, _to}}, _deaths) when kind in @sent_away, do: :sent_away
 
-  defp assigns({:error, {kind, _to}}) when kind in @sent_away, do: :sent_away
-
-  defp assigns(other),
+  defp assigns(other, _deaths),
     do: {:raised, "open: gave #{inspect(other, limit: 5)}, not what `live/2` gives"}
 
-  # A screen that dies just before it is asked leaves "no process" to the one who asks: what it died
-  # of comes to those who watch it.
-  defp asked(view) do
-    ref = Process.monitor(view.pid)
+  defp asked(view, deaths) do
     Phoenix.LiveViewTest.render_async(view, 5_000)
     assigns = :sys.get_state(view.pid).socket.assigns
     # an open page would read what an act has changed for a moment
     GenServer.stop(view.pid, :shutdown, 5_000)
-    Process.demonitor(ref, [:flush])
     assigns
   catch
     :exit, reason ->
-      receive do
-        # it was dead before it was watched: another one is opened for the reason
-        {:DOWN, _ref, :process, pid, :noproc} when pid == view.pid ->
-          throw(:too_late)
+      # "no process" is all that is left to the one who asks too late
+      why =
+        case Deaths.of(deaths, view.pid) do
+          {:ok, why} -> why
+          :error -> reason
+        end
 
-        {:DOWN, _ref, :process, pid, why} when pid == view.pid ->
-          :erlang.raise(:exit, why, __STACKTRACE__)
-      after
-        1_000 -> :erlang.raise(:exit, reason, __STACKTRACE__)
-      end
+      :erlang.raise(:exit, why, __STACKTRACE__)
   end
 
   defp died(:exit, {:shutdown, {kind, _to}}, _stack) when kind in @sent_away, do: :sent_away
