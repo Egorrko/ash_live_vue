@@ -265,7 +265,9 @@ export function useScreen<P extends object, A extends Acts, S extends object, R 
     cancel?.addEventListener("abort", () => void push({ cancel: id }).catch(() => null))
     push({ act: name, input, id })
       .catch(failed)
-      .then((reply: Reply<unknown> & { later?: string }) => {
+      .then((reply: (Reply<unknown> & { later?: string }) | null) => {
+        // no answer comes with `push_navigate`: the act is done, the page is being left
+        if (!reply) return
         if (reply.later) setTimeout(() => finish(id, failed()), LONG)
         else finish(id, reply)
       })
