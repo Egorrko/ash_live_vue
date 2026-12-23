@@ -175,6 +175,25 @@ defmodule AshLiveVue.AliveTest do
     assert gone == "It is no longer there."
   end
 
+  test "a failure that comes back as an error: general words for the page, the cause in the log" do
+    act = %AshLiveVue.Act{name: :c, resource: Team, action: :create}
+    nothing = Ash.Error.Framework.InvalidReturnType.exception(message: "returned nil")
+
+    for error <- [nothing, Ash.Error.to_error_class("hunter2"), %Postgrex.Error{message: "down"}] do
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert %{ok: false, error: "Something went wrong. Try again."} =
+                   AshLiveVue.Act.refusal(act, error)
+        end)
+
+      assert log =~ "act :c (an unknown place) failed: "
+    end
+
+    wrong = Ash.Error.Changes.Required.exception(field: :name, type: :attribute)
+    refused = fn -> AshLiveVue.Act.refusal(act, Ash.Error.to_error_class(wrong)) end
+    refute ExUnit.CaptureLog.capture_log(refused) =~ "act :c"
+  end
+
   test "async with then or once: a compile error" do
     for name <- ["async_then", "async_once", "once_then"] do
       mistakes = AshLiveVue.Check.act(Screen.__ash_act__(name))

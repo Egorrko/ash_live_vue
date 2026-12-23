@@ -2,7 +2,7 @@ defmodule AshLiveVue.Gen do
   @moduledoc false
   # A screen -> its typed client, `<out>/teams-live.ts`; beside them the runtime of the page.
 
-  alias AshLiveVue.{Act, Check, Mistake, Type}
+  alias AshLiveVue.{Act, Check, Mistake, Type, Was}
 
   @head "// Written by ash_live_vue on `mix compile`. Do not edit.\n"
 
@@ -75,6 +75,7 @@ defmodule AshLiveVue.Gen do
 
     %{
       "screen.ts" => @head <> File.read!(Path.join(priv, "screen.ts")),
+      "edit.ts" => @head <> File.read!(Path.join(priv, "edit.ts")),
       "form.js" => File.read!(Path.join(priv, "form.js")),
       "form.d.ts" => File.read!(Path.join(priv, "form.d.ts")),
       "runtime.js" => File.read!(Path.join(priv, "runtime.js"))
@@ -150,8 +151,17 @@ defmodule AshLiveVue.Gen do
   end
 
   defp act_type(act) do
-    "  #{act.name}: { input: #{input_type(act)}; data: #{data_type(act)} }"
+    fields =
+      case fields(act) do
+        [] -> ""
+        names -> "; fields: #{Enum.map_join(names, " | ", &inspect/1)}"
+      end
+
+    "  #{act.name}: { input: #{input_type(act)}; data: #{data_type(act)}#{fields} }"
   end
+
+  # what `useEdit` compares with the record
+  defp fields(act), do: for(field <- Was.fields(act), do: Act.camel(field.name))
 
   defp input_type(act) do
     action = Act.action(act)
@@ -194,6 +204,7 @@ defmodule AshLiveVue.Gen do
         once: act.opts[:once],
         later: act.opts[:async],
         partial: Act.action(act).type == :update,
+        fields: with([] <- fields(act), do: nil),
         form: form
       ]
       |> Enum.filter(&elem(&1, 1))

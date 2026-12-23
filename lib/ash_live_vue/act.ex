@@ -4,28 +4,32 @@ defmodule AshLiveVue.Act do
 
   require Logger
 
-  alias AshLiveVue.{Mistake, NoAct, Once, Type}
+  alias AshLiveVue.{Conflict, Mistake, NoAct, Once, Type, Value, Was}
 
   # `at`: where the screen declares it, `{file, line}`
   defstruct [:name, :resource, :action, :at, opts: []]
 
-  def run(act, input, assigns, once \\ nil) do
+  # `was`: what the fields were on the page (`AshLiveVue.Was`)
+  def run(act, input, assigns, once \\ nil, was \\ nil) do
     work = fn ->
       with {:ok, input} <- input(act, input),
+           {:ok, was} <- was(act, was, input),
            {:ok, input} <- add(act, input, assigns),
-           {:ok, result} <- call(act, input, actor(act, assigns), once),
+           {:ok, result} <- call(act, input, actor(act, assigns), once, was),
            {:ok, shown} <- show(act, result, assigns) do
         {:ok, answer(act, shown), result}
       end
     end
 
+    refuse = &refusal(act, moved(act, &1, input, was, assigns))
+
     if once do
       saved = fn -> with {:ok, data, _result} <- work.(), do: {:ok, data} end
-      Once.run(act.resource, owner(assigns), once, saved, &refusal(act, &1))
+      Once.run(act.resource, owner(assigns), once, saved, refuse)
     else
       case work.() do
         {:ok, data, result} -> reply(act, data, result)
-        {:error, error} -> refusal(act, error)
+        {:error, error} -> refuse.(error)
       end
     end
   rescue
@@ -66,7 +70,8 @@ defmodule AshLiveVue.Act do
   defp named(act), do: "act #{inspect(act.name)} (#{Mistake.place(act.at)})"
 
   # who calls: the signed-in user, or whom the screen names
-  defp actor(%{opts: opts}, assigns),
+  @doc false
+  def actor(%{opts: opts}, assigns),
     do: if(f = opts[:actor], do: f.(assigns), else: assigns[:current_user])
 
   @doc "An error that says nothing of its cause."
@@ -86,6 +91,7 @@ defmodule AshLiveVue.Act do
       end
 
     why(act, error)
+    failed(act, error, text, refused)
     reply = %{ok: false, code: code(error), error: text}
     if field, do: Map.put(reply, :field, field), else: reply
   end
@@ -102,6 +108,38 @@ defmodule AshLiveVue.Act do
 
   defp why(_act, _error), do: nil
 
+  # a failure that came back as an error instead of being raised (of the database, say): the person
+  # is given the general words, the cause is for the log
+  defp failed(%{resource: _} = act, error, text, refused) do
+    with {:ok, cause} <- cause(error), ^text <- general(refused) do
+      Logger.error("#{named(act)} failed: #{cause}")
+    end
+  end
+
+  defp failed(_act, _error, _text, _refused), do: nil
+
+  defp cause(%NoAct{}), do: nil
+  defp cause(%AshLiveVue.NoFile{}), do: nil
+  # `unknown/0`: its cause is in the log already
+  defp cause(%Ash.Error.Unknown{errors: []}), do: nil
+
+  defp cause(error) do
+    with %kind{} = failure when kind in [Ash.Error.Unknown, Ash.Error.Framework] <-
+           Ash.Error.to_error_class(error),
+         do: {:ok, Exception.message(failure)}
+  end
+
+  # the application may know an error of its own, then it has other words for it
+  defp general(refused) do
+    case AshLiveVue.config(:error) do
+      nil ->
+        words(unknown(), refused)
+
+      {m, f} ->
+        with {text, _field} <- apply(m, f, [unknown(), refused]), do: text
+    end
+  end
+
   defp policy(%Ash.Error.Forbidden.Policy{} = error), do: error
   defp policy(%{errors: errors}) when is_list(errors), do: Enum.find_value(errors, &policy/1)
   defp policy(_error), do: nil
@@ -113,6 +151,7 @@ defmodule AshLiveVue.Act do
   # the input of the page that the error is about: a hidden one is none of its business
   defp field(%{resource: _} = act, error) do
     names = for i <- inputs(act), do: i.name
+    names = if record?(act), do: [:id | names], else: names
     if found = error |> about() |> Enum.find(&(&1 in names)), do: camel(found)
   end
 
@@ -143,7 +182,9 @@ defmodule AshLiveVue.Act do
       else: Enum.map_join(errors, "; ", &plain/1)
   end
 
-  def words(%Ash.Error.Unknown{}, _refused), do: "Something went wrong. Try again."
+  # these two are classes: made into one again, they would stay what they are
+  def words(%kind{}, _refused) when kind in [Ash.Error.Unknown, Ash.Error.Framework],
+    do: "Something went wrong. Try again."
 
   def words(error, refused) when is_exception(error),
     do: error |> Ash.Error.to_error_class() |> words(refused)
@@ -179,6 +220,7 @@ defmodule AshLiveVue.Act do
   defp code(%{code: code}) when is_atom(code) and code != nil, do: to_string(code)
   defp code(%Ash.Error.Unknown.UnknownError{error: error}), do: code(error)
   defp code(%NoAct{}), do: "no_act"
+  defp code(%Conflict{}), do: "conflict"
   defp code(%Ash.Error.Forbidden{}), do: "forbidden"
   defp code(%Ash.Error.Query.NotFound{}), do: "gone"
   defp code(%{errors: [error | _]}), do: code(error)
@@ -217,13 +259,43 @@ defmodule AshLiveVue.Act do
               act,
               "the page calls act #{inspect(act.name)} with the id as #{Mistake.kind(given["id"])}"
             ),
-          else: {:ok, Map.new(given, fn {k, v} -> {known[k], v} end)}
+          else: given |> Map.new(fn {k, v} -> {known[k], v} end) |> values(act)
 
       [unknown | _] ->
         stray(act, "the page sends #{Mistake.given(unknown)} to act #{inspect(act.name)}",
           note: "it takes #{Mistake.list(Map.keys(known))}",
           help: hidden(act, unknown) || Mistake.near(unknown, Map.keys(known))
         )
+    end
+  end
+
+  defp values(input, act) do
+    fields = Map.new(inputs(act), &{&1.name, &1})
+
+    wrong =
+      for {name, value} <- input,
+          text =
+            if(name == :id and record?(act),
+              do: wrong_id(act, value),
+              else: Value.wrong(value, fields[name].type, fields[name].constraints)
+            ),
+          do: Value.error(name, text)
+
+    if wrong == [], do: {:ok, input}, else: {:error, Ash.Error.to_error_class(wrong)}
+  end
+
+  # Ash repeats it in its words
+  defp wrong_id(%{resource: resource}, id) do
+    with [key] <- Ash.Resource.Info.primary_key(resource),
+         %{type: type, constraints: constraints} = Ash.Resource.Info.attribute(resource, key),
+         nil <- Value.wrong(id, type, constraints) do
+      case Ash.Type.cast_input(type, id, constraints) do
+        {:ok, cast} when cast != nil -> nil
+        _ -> "is invalid"
+      end
+    else
+      text when is_binary(text) -> "is invalid"
+      _several -> nil
     end
   end
 
@@ -240,6 +312,33 @@ defmodule AshLiveVue.Act do
       do: "the action takes it, but not from a page: it is in `hide:` or `public?: false`"
   end
 
+  defp was(act, was, input) do
+    with {:error, {title, opts}} <- Was.read(act, was, input), do: stray(act, title, opts)
+  end
+
+  # The change found no row: the record is gone since it was read, or the condition of the update did
+  # not hold: which field was it. Asked after the transaction, for Ash leaves that of `once` at the
+  # first error.
+  defp moved(act, error, input, was, assigns) do
+    cond do
+      not Was.stale?(error) -> error
+      # a record beside it, that the action itself changes
+      not record?(act) -> Conflict.exception(field: nil)
+      true -> gone_or_changed(act, input, was, assigns)
+    end
+  end
+
+  defp gone_or_changed(act, input, was, assigns) do
+    with {:ok, input} <- input(act, input),
+         {:ok, was} <- was(act, was, input),
+         load = for({field, _} <- was, do: field.name),
+         {:ok, record} <- find(act, input.id, actor: actor(act, assigns), load: load) do
+      Conflict.exception(field: Was.changed(record, was))
+    else
+      {:error, error} -> error
+    end
+  end
+
   # nil: the screen has nothing to act on, its document is gone
   defp add(%{opts: opts} = act, input, assigns) do
     more = if f = opts[:add], do: f.(assigns), else: %{}
@@ -251,7 +350,7 @@ defmodule AshLiveVue.Act do
 
   ## call
 
-  defp call(act, input, actor, once) do
+  defp call(act, input, actor, once, was) do
     %{resource: resource, action: name} = act
     # `:add` may fill in an argument with `public?: false`; the page cannot (`inputs/1`)
     private = for a <- action(act).arguments, not a.public?, do: a.name
@@ -266,15 +365,17 @@ defmodule AshLiveVue.Act do
         |> Ash.create()
 
       :update ->
-        with {:ok, record, input} <- record(act, input, opts),
-             do:
-               record
-               |> Ash.Changeset.for_update(name, input, opts)
-               |> hooks!(act, once)
-               |> Ash.update()
+        find = &find(act, &1, actor: actor, load: for({field, _} <- was, do: field.name))
+
+        with {:ok, record, input} <- record(input, find) do
+          changeset =
+            record |> Ash.Changeset.for_update(name, input, opts) |> hooks!(act, once)
+
+          changeset |> Was.guard(was) |> Ash.update()
+        end
 
       :destroy ->
-        with {:ok, record, input} <- record(act, input, opts),
+        with {:ok, record, input} <- record(input, &find(act, &1, actor: actor)),
              changeset =
                record |> Ash.Changeset.for_destroy(name, input, opts) |> hooks!(act, once),
              {:ok, gone} <- Ash.destroy(changeset, return_destroyed?: true),
@@ -305,14 +406,15 @@ defmodule AshLiveVue.Act do
 
   defp hooks!(changeset, _act, _once), do: changeset
 
-  defp record(act, input, opts) do
+  defp record(input, find) do
     {id, input} = Map.pop(input, :id)
+    with {:ok, record} <- find.(id), do: {:ok, record, input}
+  end
 
-    opts =
-      Keyword.take(opts, [:actor]) ++ if(read = act.opts[:read], do: [action: read], else: [])
-
-    with {:ok, record} <- Ash.get(act.resource, id, opts),
-         do: {:ok, record, input}
+  @doc false
+  def find(act, id, opts) do
+    read = if read = act.opts[:read], do: [action: read], else: []
+    Ash.get(act.resource, id, opts ++ read)
   end
 
   ## answer

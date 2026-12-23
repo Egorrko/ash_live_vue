@@ -138,6 +138,14 @@ defmodule AshLiveVue.OnceTest do
     assert count == [[1]]
   end
 
+  test "a repeated refusal still names its field" do
+    id = Ecto.UUID.generate()
+    refuse = fn _ -> %{ok: false, code: "invalid", error: "is required", field: "name"} end
+    ask = fn -> Once.run(Team, "a", mark(id, "a"), fn -> {:error, :no_name} end, refuse) end
+    assert %{field: "name"} = first = ask.()
+    assert ask.() == first
+  end
+
   test "another person's number and name: the first answer is not given out" do
     id = Ecto.UUID.generate()
 

@@ -108,9 +108,12 @@ defmodule AshLiveVue.Once do
 
     case reply do
       %{"ok" => true, "data" => data} -> %{ok: true, data: data}
-      %{"code" => code, "error" => error} -> %{ok: false, code: code, error: error}
+      %{"code" => code, "error" => error} -> field(%{ok: false, code: code, error: error}, reply)
     end
   end
+
+  defp field(refusal, %{"field" => field}), do: Map.put(refusal, :field, field)
+  defp field(refusal, _reply), do: refusal
 
   defp sql(text, params), do: AshLiveVue.config(:repo).query!(text, params)
 end

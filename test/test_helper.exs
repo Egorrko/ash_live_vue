@@ -6,6 +6,11 @@ _ = Demo.Repo.__adapter__().storage_up(Demo.Repo.config())
     strategy: :one_for_one
   )
 
-Ecto.Migrator.run(Demo.Repo, [{1, Demo.Migration}], :up, all: true, log: false)
+Ecto.Migrator.run(Demo.Repo, [{1, Demo.Migration}, {2, Cases.Migration}], :up,
+  all: true,
+  log: false
+)
+
 Ecto.Adapters.SQL.Sandbox.mode(Demo.Repo, :manual)
-ExUnit.start()
+# where the library is weak on cases from live applications: `mix test --include weak`
+ExUnit.start(exclude: [:weak])

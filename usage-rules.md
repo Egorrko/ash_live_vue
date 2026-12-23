@@ -51,23 +51,19 @@ end
 
 ```vue
 <script setup lang="ts">
-import { ref } from "vue"
-import { useScreen } from "@/lib/screens/screen"
+import { useNew, useScreen } from "@/lib/screens/screen"
 import { tasksLive } from "@/lib/screens/tasks-live"
 
 const props = defineProps<{ tasks: { id: string; title: string }[] }>()
-const title = ref("")
-const { data, act, error, pending } = useScreen(tasksLive, props, {
-  // after a success, also of an act that was answered only after a reload
-  create_task() { title.value = "" },
-})
+const { data, act, error } = useScreen(tasksLive, props)
+const form = useNew(act.create_task, () => ({ title: "" }))
 </script>
 
 <template>
   <p v-if="error" role="alert">{{ error }}</p>
-  <form @submit.prevent="act.create_task({ title })">
-    <input v-model="title" aria-label="Title" />
-    <button :disabled="pending.create_task || !!act.create_task.problems({ title }).title">Add</button>
+  <form @submit.prevent="form.save()">
+    <input v-model="form.draft.title" aria-label="Title" />
+    <button :disabled="!!act.create_task.problems(form.draft).title">Add</button>
   </form>
   <ul>
     <li v-for="task in data.tasks" :key="task.id">
@@ -83,14 +79,30 @@ const { data, act, error, pending } = useScreen(tasksLive, props, {
 - Everything a person changes is an Ash action, declared with `act`. A rule, a right or a side
   effect goes into the action (validation, policy, change), not into the LiveView or the Vue file.
 - The screen reads `data.x` in Vue, not `props.x`: `data` has the `instant` changes in it. `props` is
-  what the server has confirmed; a form's draft follows `props`.
+  what the server has confirmed. A form is `useNew` or `useEdit` (below), never a copy of `props` by hand.
+- Props are changed in place: `watch(() => props.task, ...)` is not called when a field of the task
+  changes. Watch the field (`() => props.task.title`), or give `{ deep: true }`.
 - Call `AshLiveVue.load(socket)` once in `mount`. After that never assign a `data` name yourself: it is
   read again when a resource or an assign named in `on:` changes. An assign changed in
   `handle_params` is told with `AshLiveVue.refresh(socket, [:filter])`.
-- `on:` names every resource the loader reads. For the records of one owner:
-  `on: [{Task, owner_id: & &1.current_user.id}]`.
+- `on:` names every resource the loader reads, and every one that a policy of these looks into: with
+  `exists(Member, ...)` or `relates_to_actor_via` in the policy of a card, `on: [Card, Member]`, or a
+  person who is taken out of the board keeps seeing its cards. No check says that it is missing.
+- For the records of one owner: `on: [{Task, owner_id: & &1.current_user.id}]`. Only the own id and the
+  ids of `belongs_to` go there; any other field is a mistake at `mix compile`: name the resource alone.
 - The loader passes the actor. It returns the value, `{:ok, value}` or `{:error, error}`; do not turn a
   failed read into an empty list.
+- Two queries at once in a loader: `Task.Supervisor.async_nolink`. A `Task.async` that dies takes the
+  screen with it.
+- Before a value goes out of an enum (`one_of`), a migration changes the rows that have it: Ash cannot
+  read such a row, and one of them fails the whole list.
+- When the database is away or does not keep up, an open screen keeps its data and reads again by
+  itself; an act that was carried out answers `ok`. Do not write a retry, a timer or a `rescue` for it:
+  return the error of Ash as it is, for a `rescue` that gives `[]` shows an empty screen instead. A
+  refusal is no outage: the open screen fails, and when the person may not open it either, they are left
+  with the page of the status 403: give it words (`error_html/403.html.heex`). Under load,
+  screens read again in turn, at most half of the pool at once; `config :ash_live_vue, reads: 5`
+  changes that, and is needed when the data comes from another repo than `repo:`.
 - The actor of every act is `@current_user`; assign it in an `on_mount` that stands before the data.
   It is the person as they were at the mount. When a policy reads the actor's own fields (a role, a
   ban) and a right taken away must end at once, read the person again:
@@ -105,6 +117,74 @@ const { data, act, error, pending } = useScreen(tasksLive, props, {
   needs another answer: `show: &row/2` with `returns: {:ts, "Row", "@/lib/rows"}`.
 - Never edit `assets/lib/screens/`: it is written by `mix compile` and committed.
 
+## A form for a new record
+
+Always with `useNew`, never with a `ref` that is emptied after a success: the answer may come when the
+next record is being typed, and wipes it. The function gives what stands in the form at the start.
+
+```ts
+const form = useNew(act.create_task, () => ({ title: "", stage: null, boardId: props.board.id }))
+// v-model="form.draft.title", @submit.prevent="form.save()"
+if ((await form.save()).ok) open.value = false
+```
+
+- After a success a field goes back to its start, unless it was changed after it was sent. After a
+  refusal everything stays.
+- Do not disable the button while a save is pending: the same sent again before the answer is one
+  record, something else is the next one.
+- A create almost always has `once: true`. Without it, no connection is a refusal at once ("No
+  connection. Try again."), and when the answer is lost the person has to look whether it was done:
+  a second press then makes a second record.
+- `null` stands for what is not chosen yet. An input that is not in the form goes to
+  `form.save({ comment })`; a required one is then asked for by the types.
+- A field nobody has touched follows the function: `boardId` above is that of the board now open.
+- `form.reset()` drops what was written.
+- What must happen after a success also when it is answered only after a reload: the third argument of
+  `useScreen`, `{ create_task(answer, input) { ... } }`. Never empty a form there.
+
+## A form that edits a record
+
+Always with `useEdit`, never with a copy of the record made by hand: a copy sends every field, and
+writes over what another person has saved since the form was opened. The act needs nothing for it.
+
+```vue
+<script setup lang="ts">
+const { data, act, error } = useScreen(tasksLive, props)
+const openId = ref<string | null>(null)
+const form = useEdit(act.update_task, () => data.tasks.find(t => t.id === openId.value))
+</script>
+
+<template>
+  <form v-if="openId" @submit.prevent="form.save()">
+    <input v-model="form.draft.title" aria-label="Title" />
+    <p v-if="form.clash.title" role="alert">
+      Someone else wrote: {{ form.clash.title.theirs }}
+      <button type="button" @click="form.keep('title')">Keep mine</button>
+      <button type="button" @click="form.take('title')">Take theirs</button>
+    </p>
+    <button :disabled="!form.changed.length">Save</button>
+    <p v-if="form.gone">This task has been deleted.</p>
+  </form>
+</template>
+```
+
+- It sends the changed fields only, with what they were; the `UPDATE` itself asks whether they still
+  are. Two people with different fields both get through; two who put the same do too.
+- One field, two values: the second save is refused with the code `conflict` and the `field`, nothing of
+  it is written, the text stays in the form. Show `form.clash` for every field of the form: without it the
+  person sees the refusal and cannot get past it. `keep` is their decision to write over; then they save.
+- A field nobody has touched here follows `data`. Do not disable the button while a save is pending: a
+  second save is no conflict with the first.
+- The record in `data` has the fields under the names of the act's inputs and with their values: a date
+  as `Date.to_iso8601/1` gives it, a text not cut, a number not rounded. Format in the template. An empty
+  text for nil is fine.
+- Arguments, maps and embedded records are not in the form (the type of `form.draft` says so): give them to
+  `form.save({ comment })`. They are written as they come, over another's.
+- The record opened is another one: the form starts anew with it, what was typed for the first is gone.
+- `form.reset()` drops what was changed; call it when the person closes the form without saving.
+- `conflict` in another language: `%AshLiveVue.Conflict{}` in `config :ash_live_vue, error:`.
+- A button that sets one thing (`done: true`) stays a plain `act.x({ id, done: true })`.
+
 ## Which option
 
 | Need | Option |
@@ -116,7 +196,7 @@ const { data, act, error, pending } = useScreen(tasksLive, props, {
 | a slow action that must not block the screen | `async: true`, not with `once` or `then` |
 | what is open or filtered, and must outlive a reload | the address: `handle_params` assigns it, then `AshLiveVue.refresh(socket, [:filter])` |
 | a passing choice (a page of rows, a sort) | `state :offset, 0`, name it in `on:` of the data, `set({ offset: 50 })` in Vue; back to the default after a lost connection |
-| a slow read | `data ..., async: true, loading: fn _ -> nil end` |
+| a slow read | `data ..., async: true, loading: fn _ -> nil end`: nil until the first rows and after a change of a filter; a change of records leaves the old ones until the new are there |
 | a query whose result comes later or in parts | `run` (`AshLiveVue.Run`) |
 | a file | `upload` and `files:` of an act (`AshLiveVue.Upload`) |
 
@@ -138,7 +218,10 @@ What does not belong to a record (a timer, a cursor, a control of a running proc
   `Ash.Changeset.add_error(changeset, field: :name, message: "Nobody has this name")` reaches the page
   as they are written, with `field: "name"`. Rules of Ash itself answer in English
   ("length must be less than or equal to 80"); translate them in `config :ash_live_vue, error:`.
-- The code `no_act`: the page called an act or sent an input that the screen does not have.
+- The code `gone`: the record is not there, or this person may not see it. `conflict`: somebody else was
+  quicker, nothing is written.
+- The code `no_act`: the page called an act or sent an input that the screen does not have, also an act
+  that a tab has kept since before a deploy.
 - `act.x.problems(input)` gives the codes by field before sending, by the same constraints. It is
   a hint; the server checks again.
 - A refusal in the application's own words, from a generic action:
@@ -147,7 +230,32 @@ What does not belong to a record (a timer, a cursor, a control of a running proc
 ## What is not announced
 
 The screens hear Ash notifications. They do not hear `Ash.bulk_*` without `notify?: true`, an action
-inside `Repo.transaction` (use `Ash.transact`), raw SQL, or a cascade of the database.
+inside `Repo.transaction` (use `Ash.transact`), raw SQL, or a cascade of the database. After one of
+these: `AshLiveVue.changed(Task)`, or `AshLiveVue.changed(Task, owner_id: id)` for the screens of one owner.
+
+## When Ash is not enough
+
+A hot read or a write of many rows by one SQL statement does not leave the library:
+
+- A read: the loader is a plain function. Let it run an Ecto query over the resource (`from t in Task`) or
+  SQL, and give a map. No policy is asked there: put the person into the `WHERE`.
+- A write: a generic action whose `run` does the SQL, declared as any `act`. Its policies, its typed
+  input, `once` and the refusals stay. Say what it changed beside the SQL:
+
+```elixir
+action :paint, :integer do
+  argument :board_id, :uuid, allow_nil?: false
+  argument :cells, {:array, :integer}, allow_nil?: false
+
+  run fn %{arguments: %{board_id: board, cells: cells}}, _context ->
+    %{num_rows: painted} = Repo.query!(@paint, [Ecto.UUID.dump!(board), cells])
+    AshLiveVue.changed(Cell, board_id: board)
+    {:ok, painted}
+  end
+end
+```
+
+Begin with the plain Ash action, and go there with a measurement in hand.
 
 ## When it does not work
 
@@ -156,13 +264,15 @@ inside `Repo.transaction` (use `Ash.transact`), raw SQL, or a cascade of the dat
 - An act is refused and you do not see why: the log at level `debug` names the policy check.
 - "Reload the page and try again": the log has a warning with the name the page sent and those the
   screen has.
+- Every save of a form is a `conflict` and `theirs` is what the person saw: the loader gives the field
+  otherwise than the record holds it (cut, rounded, formatted).
 - Data does not change after an act: the resource is missing from `on:`, or the write is one of those
   not announced.
 
 ## Tests
 
 ```elixir
-import AshLiveVue.Test, only: [act: 2, act: 3, set: 2]
+import AshLiveVue.Test, only: [act: 2, act: 3, act: 4, set: 2]
 
 test "a stranger may not delete a task", %{conn: conn} do
   {:ok, view, _html} = live(conn, ~p"/tasks")
@@ -173,5 +283,57 @@ end
 What the page shows is in its props, not in the HTML: `LiveVue.Test.get_vue(view, name: "Tasks").props`,
 with `config :live_vue, enable_props_diff: false` in `config/test.exs`.
 
-`act/3` takes the keys of the page (`teamId`) and gives its answer. Test each act once for a person who
+`act/3` takes the keys of the page (`teamId`) and gives its answer. What the page saw goes beside it, a
+list for each field: `act(view, :update_task, %{id: id, title: "b"}, %{"was" => %{title: ["a"]}})`. Test each act once for a person who
 may and once for one who may not; the rules of the action itself are tested on the action.
+
+### A table of the rights
+
+`AshLiveVue.Rights.check!/2` calls every act of the screens you name as each kind of person, takes it
+back, and compares the answers with a committed file:
+
+```
+MyAppWeb.ListLive
+owner    member   stranger  nobody
+yes      no       unseen    no page  rename_list  List.rename(id, title)
+yes      yes      unseen    no page  delete_item, open  Item.destroy(id)
+no       no       unseen    no page  delete_item, bought  Item.destroy(id)
+```
+
+- Take it for a screen with several kinds of people whose rights differ, where access opened by
+  accident is costly. For a screen where everybody may do the same, or with one or two acts, the
+  ordinary test above is enough.
+- A new act of such a screen fails the test until it has an example. Give one that the person who may
+  gets through; where the state of a record decides, several with names:
+  `delete_item: [open: %{id: ...}, bought: %{id: ...}]`.
+- `RIGHTS=update mix test <file>` writes the file. Only after you have read the diff in the failure and
+  each changed line is what the task asked for: a `yes` that nobody asked for is a hole in a policy, fix
+  the policy. Name the changed lines in your report.
+- It does not see: screens that are not named, what a page shows (the rights to read), values of an
+  input without an example, rules that are validations. `nothing`, `gone` and `no page` say nothing of
+  the policy.
+
+### Everything at once
+
+```elixir
+test "the screen of the tasks takes anything", %{conn: conn, user: user} do
+  Board.create_task!(%{title: "Milk"}, actor: user)
+  AshLiveVue.Fuzz.check!(fn -> live(conn, ~p"/tasks") end)
+end
+```
+
+It calls the acts, states and runs of the screen at random, 200 steps by default, right inputs and
+wrong ones, and fails when the screen dies, an act raises or fails in general words, or an answer is
+not what the client is promised. A refusal is not a failure. One such test for each screen, and for each
+kind of a person who sees it differently.
+
+- **The actions are really carried out**: letters, payments, calls of other services. Stub them, or
+  `except: [:pay]`. Only the database is put back, so the test needs the sandbox of Ecto; a
+  resource in memory (Ets) is emptied by hand, `Ash.DataLayer.Ets.stop/1` in `on_exit`.
+- Put records on the screen first. Then look at what the call returns once (`IO.inspect`): an act with
+  `ok: 0` was not tested. What the types do not tell is given in
+  `values: %{invite: %{name: ["ann"]}}`.
+- To repeat a failure: `mix test path:line --seed N` with the seed of the message, which also lists
+  the steps. Make a plain test with `act/3` of them, then fix. Do not hide the failure with `except:`.
+- It does not see rights or meaning: an act that lets a stranger in is a success to it. The tests of
+  each act for one who may and one who may not stay.

@@ -2,14 +2,34 @@
 //
 //   const { data, act, error } = useScreen(teamsLive, props)
 //   await act.set_lead({ id, lead: true })
-import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, type Ref } from "vue"
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowReactive, shallowRef, watch, type Ref } from "vue"
 import { useLiveEvent, useLiveVue, type UploadConfig, type UploadEntry } from "live_vue"
+import {
+  answered,
+  blank,
+  changed,
+  clash,
+  copy,
+  created,
+  filled,
+  follow as followStart,
+  keep,
+  merge,
+  open,
+  refill,
+  restore,
+  send,
+  single,
+  take,
+  type Edit,
+  type New,
+} from "./edit"
 import { check, type Field, type Problem } from "./form"
 
 /** `field`: the input that the error is about, when it is about one */
 export type Refusal = { ok: false; code: string; error: string; field?: string }
 export type Reply<T> = { ok: true; data: T } | Refusal
-type Acts = Record<string, { input: object; data: unknown }>
+type Acts = Record<string, { input: object; data: unknown; fields?: string }>
 type Form = Record<string, Field & Record<string, unknown>>
 
 type ActSpec = {
@@ -21,6 +41,8 @@ type ActSpec = {
   later?: boolean
   /** an update: a field that is not given stays as it is */
   partial?: boolean
+  /** those of its inputs that `useEdit` compares with the record */
+  fields?: string[]
   form: Form
 }
 export type ScreenSpec<A extends Acts, S extends object, R extends string = never, Q extends object = object> = {
@@ -34,13 +56,24 @@ export type ScreenSpec<A extends Acts, S extends object, R extends string = neve
 
 type Options = { cancel?: AbortSignal; quiet?: boolean }
 
-export type Act<I, T> = {
-  /** `quiet`: a refusal does not go to `error`, the caller shows it itself */
-  (input: I, options?: Options): Promise<Reply<T>>
+/** `F`: the inputs that are fields of the record and can be compared with it */
+export type Act<I, T, F extends string = never> = {
+  /**
+   * `quiet`: a refusal does not go to `error`, the caller shows it itself. `was`: what a field was on
+   * the page, one value or more; where the database holds another, the act is refused as `conflict`
+   * (`useEdit` gives it).
+   */
+  (input: I, options?: Options & { was?: { [K in F]?: unknown[] } }): Promise<Reply<T>>
+  fields: readonly F[]
   /** what the server would refuse, by field, as a code; it checks again itself */
-  problems(input: Partial<I>): { [K in keyof I]?: Problem }
+  problems(input: { [K in keyof I]?: I[K] | null }): { [K in keyof I]?: Problem }
+  /** refused after a reload, so nobody awaits it: `useEdit` and `useNew` put it back into their form */
+  left: Left[]
 }
-type Kept = { id: string; who: string | null; name: string; input: object; till: number; tries: number }
+type FieldsOf<A> = A extends { fields: infer F extends string } ? F : never
+type Was = Record<string, unknown[]>
+type Left = { input: Record<string, unknown>; was?: Was; reply: Refusal }
+type Kept = { id: string; who: string | null; name: string; input: object; was?: Was; till: number; tries: number }
 type Shown = { id: string; kind: "update" | "destroy"; input: Record<string, unknown> }
 
 /**
@@ -86,6 +119,10 @@ export function useScreen<P extends object, A extends Acts, S extends object, R 
   const error: Ref<string | null> = ref(null)
   const pending = reactive({}) as Partial<Record<keyof A, boolean>>
   const count: Record<string, number> = {}
+  /** what came first: the acts by their ids, and the last refusal shown */
+  let clock = 0
+  let told = 0
+  const since = new Map<string, number>()
   const shown = shallowRef<Shown[]>([])
   const waiting = new Map<string, { name: string; input: object; quiet?: boolean; resolve: (reply: Reply<unknown>) => void }>()
   const push = (payload: object) => live.pushEvent("ash", payload) as Promise<any>
@@ -95,6 +132,11 @@ export function useScreen<P extends object, A extends Acts, S extends object, R 
     get: (_, key) => shown.value.reduce((value, s) => mend(value, s), Reflect.get(props, key) as unknown),
     has: (_, key) => key in props,
   })
+
+  function tell(text: string) {
+    error.value = text
+    told = ++clock
+  }
 
   // ---- acts kept until they are answered ----
   //
@@ -173,7 +215,7 @@ export function useScreen<P extends object, A extends Acts, S extends object, R 
     act.tries++
     flying.add(act.id)
     keep(act)
-    const answer = (await answerOf({ act: act.name, input: act.input, once: { id: act.id, left, who: act.who } }).catch(e => {
+    const answer = (await answerOf({ act: act.name, input: act.input, was: act.was, once: { id: act.id, left, who: act.who } }).catch(e => {
       if (unsent(e)) act.tries--
       return null
     })) as Reply<unknown> | null
@@ -186,8 +228,7 @@ export function useScreen<P extends object, A extends Acts, S extends object, R 
     queue = queue.filter(a => a !== act)
     owned.delete(act.id)
     forget(act.id)
-    // an act of another person is refused by the server; this one is not told about it
-    if (act.who === who) settle(act.name, act.id, act.input, answer)
+    settle(act.name, act.id, act.input, answer, act.was)
     void send()
   }
 
@@ -196,10 +237,12 @@ export function useScreen<P extends object, A extends Acts, S extends object, R 
   function take() {
     const left = kept().filter(a => !owned.has(a.id))
     if (!left.length) return
-    const mine = left.filter(a => a.name in spec.acts && a.who !== null)
+    // also an act that this page no longer has, after a deploy: the server refuses it in words
+    const mine = left.filter(a => a.who !== null)
+    for (const a of mine) since.set(a.id, ++clock)
     for (const a of left) if (!mine.includes(a)) forget(a.id)
     // nobody knows whose it is: not sent, and not in silence
-    if (left.some(a => a.who === null)) error.value = words.offline
+    if (left.some(a => a.who === null)) tell(words.offline)
     for (const a of mine) owned.add(a.id)
     queue = [...mine, ...queue]
     hidden.push(...mine)
@@ -207,9 +250,15 @@ export function useScreen<P extends object, A extends Acts, S extends object, R 
     void send()
   }
 
-  /** An act taken over is shown to its own person only. */
+  /** An act taken over is shown to its own person only; another's waits in the tab until they are back. */
   function show() {
     if (who === null) return
+    const others = queue.filter(a => a.who !== null && a.who !== who)
+    queue = queue.filter(a => !others.includes(a))
+    for (const a of others) {
+      owned.delete(a.id)
+      finish(a.id, { ok: false, code: "cancelled", error: "" })
+    }
     for (const a of hidden) if (a.who === who) begin(a.name, a.id, a.input)
     hidden = []
   }
@@ -227,20 +276,27 @@ export function useScreen<P extends object, A extends Acts, S extends object, R 
   // ---- calls ----
 
   function begin(name: string, id: string, input: object) {
+    if (!since.has(id)) since.set(id, ++clock)
     count[name] = (count[name] ?? 0) + 1
     ;(pending as Record<string, boolean>)[name] = true
-    const kind = spec.acts[name].instant
+    const kind = spec.acts[name]?.instant
     if (kind) shown.value = [...shown.value, { id, kind, input: input as Record<string, unknown> }]
   }
 
-  function settle(name: string, id: string, input: object, reply: Reply<unknown>) {
+  function settle(name: string, id: string, input: object, reply: Reply<unknown>, was?: Was) {
+    const begun = since.get(id) ?? 0
+    since.delete(id)
     count[name]--
     ;(pending as Record<string, boolean>)[name] = count[name] > 0
     if (shown.value.some(s => s.id === id)) shown.value = shown.value.filter(s => s.id !== id)
     if (reply.ok) {
-      error.value = null
+      // a refusal that came while this act was on its way has not been read yet
+      if (told < begun) error.value = null
       after[name]?.(reply.data, input)
-    } else if (reply.code !== "cancelled" && !waiting.get(id)?.quiet) error.value = reply.error || words.refused
+    } else if (reply.code !== "cancelled") {
+      if (!waiting.get(id)?.quiet) tell(reply.error || words.refused)
+      if (!waiting.has(id)) (act as Record<string, { left: Left[] }>)[name]?.left.push({ input: input as Left["input"], was, reply })
+    }
     waiting.get(id)?.resolve(reply)
     waiting.delete(id)
   }
@@ -250,12 +306,12 @@ export function useScreen<P extends object, A extends Acts, S extends object, R 
     if (act) settle(act.name, id, act.input, reply)
   }
 
-  function call(name: string, input: object, { cancel, quiet }: Options = {}): Promise<Reply<unknown>> {
+  function call(name: string, input: object, { cancel, quiet, was }: Options & { was?: Was } = {}): Promise<Reply<unknown>> {
     const id = crypto.randomUUID()
     const result = new Promise<Reply<unknown>>(resolve => waiting.set(id, { name, input, quiet, resolve }))
     begin(name, id, input)
     if (spec.acts[name].once) {
-      const act = { id, who, name, input, till: Date.now() + TTL, tries: 0 }
+      const act = { id, who, name, input, was, till: Date.now() + TTL, tries: 0 }
       owned.add(id)
       queue.push(act)
       keep(act)
@@ -263,7 +319,7 @@ export function useScreen<P extends object, A extends Acts, S extends object, R 
       return result
     }
     cancel?.addEventListener("abort", () => void push({ cancel: id }).catch(() => null))
-    push({ act: name, input, id })
+    push({ act: name, input, was, id })
       .catch(failed)
       .then((reply: (Reply<unknown> & { later?: string }) | null) => {
         // no answer comes with `push_navigate`: the act is done, the page is being left
@@ -278,11 +334,11 @@ export function useScreen<P extends object, A extends Acts, S extends object, R 
 
   const act = Object.fromEntries(
     Object.keys(spec.acts).map(name => {
-      const { form, partial } = spec.acts[name]
+      const { form, partial, fields = [] } = spec.acts[name]
       const run = (input: object, options?: Options) => call(name, input, options)
-      return [name, Object.assign(run, { problems: (input: object) => check(form, input, partial) })]
+      return [name, Object.assign(run, { fields, left: shallowReactive<Left[]>([]), problems: (input: object) => check(form, input, partial) })]
     }),
-  ) as { [K in keyof A]: Act<A[K]["input"], A[K]["data"]> }
+  ) as unknown as { [K in keyof A]: Act<A[K]["input"], A[K]["data"], FieldsOf<A[K]>> }
 
   /** The screen's own state: the data that reads it comes back with the answer. */
   const set = (state: Partial<S>) => push({ set: state }).catch(failed) as Promise<{ ok: boolean }>
@@ -313,6 +369,158 @@ export function useScreen<P extends object, A extends Acts, S extends object, R 
   })
 
   return { data, act, set, stop, ask, error, pending }
+}
+
+type NotCompared = "not in this form: an argument, a map, or a field that the record of the page lacks; give it to save({ ... })"
+type Compares<F> = [F] extends [never]
+  ? { "this act has no field to compare with the record: call it as act.name(input)": never }
+  : unknown
+type Rest<I, R, F extends string> = Omit<I, "id" | (F & keyof R)>
+type Draft<I, R, F extends string> = { [K in F & keyof I & keyof R]: Required<I>[K] } & {
+  [K in Exclude<keyof Rest<I, R, F>, "id">]?: NotCompared
+}
+
+/**
+ * A form that edits a record of `data`, which others may be editing too:
+ *
+ *   const form = useEdit(act.rename_team, () => data.teams.find(t => t.id === openId.value))
+ *   <input v-model="form.draft.name" />   await form.save()
+ *
+ * It sends the fields that the person has changed, with what they were. A field changed by another
+ * person meanwhile is not written over: the save is refused with the code `conflict`, what the
+ * person wrote stays, and `form.clash.name` has the other's value (`theirs`), as soon as the data has
+ * it. A field that nobody has touched here follows the data.
+ */
+export function useEdit<
+  I extends { id: string },
+  T,
+  F extends string,
+  R extends { id: string } & { [K in F & keyof I]?: Required<I>[K] },
+>(act: Act<I, T, F> & Compares<F>, record: () => R | null | undefined) {
+  const edit = ref<Edit | null>(null)
+
+  /** the fields of the record one by one: the data is mended in place */
+  function seen() {
+    const now = record() as Record<string, unknown> | null | undefined
+    if (!now) return null
+    return { id: now.id as string, values: Object.fromEntries(act.fields.filter(f => f in now).map(f => [f, copy(now[f])])) }
+  }
+
+  function follow(now: ReturnType<typeof seen>) {
+    if (!now) {
+      if (edit.value) edit.value.gone = true
+    } else if (edit.value?.id === now.id) merge(edit.value, now.values)
+    else edit.value = open(now.id, now.values)
+  }
+  watch(seen, follow, { immediate: true })
+  watch(
+    () => [edit.value?.id, act.left.length],
+    () => {
+      const now = edit.value
+      const back = now ? act.left.filter(l => l.input.id === now.id) : []
+      for (const l of back) {
+        restore(now!, l.input, l.was, l.reply)
+        act.left.splice(act.left.indexOf(l), 1)
+      }
+    },
+    { immediate: true },
+  )
+
+  async function save(
+    ...[rest, options]: object extends Rest<I, R, F> ? [rest?: Rest<I, R, F>, options?: Options] : [rest: Rest<I, R, F>, options?: Options]
+  ): Promise<Reply<T>> {
+    const saved = edit.value
+    if (!saved) return { ok: false, code: "gone", error: words.refused }
+    const { input, was, sent } = send(saved)
+    const reply = await act({ ...rest, ...input, id: saved.id } as unknown as I, { ...options, was } as Options)
+    answered(saved, sent, reply)
+    // the data that came with the answer
+    await nextTick()
+    if (edit.value === saved) follow(seen())
+    return reply
+  }
+
+  const on = (does: (edit: Edit, field: string) => void) => (field: F & keyof R) => {
+    if (edit.value) does(edit.value, field)
+  }
+
+  return reactive({
+    /** for `v-model`; empty until there is a record */
+    draft: computed(() => (edit.value?.draft ?? {}) as Draft<I, R, F>),
+    /** the names of the fields that the person has changed */
+    changed: computed(() => (edit.value ? changed(edit.value) : []) as (F & keyof R)[]),
+    /** the changed fields that another person has changed too: `{ theirs }`, what stands there now */
+    clash: computed(() => (edit.value ? clash(edit.value) : {}) as { [K in F & keyof R]?: { theirs: R[K] } }),
+    /** there was a record and it is no longer in the data */
+    gone: computed(() => edit.value?.gone ?? false),
+    /** `rest`: the inputs that are not in the form; they are sent as they are */
+    save,
+    /** mine stays: the next save writes it over theirs */
+    keep: on(keep),
+    /** theirs goes into the form */
+    take: on(take),
+    /** what the person has changed is dropped */
+    reset() {
+      const now = seen()
+      edit.value = now && open(now.id, now.values)
+    },
+  })
+}
+
+/** `const` of `useNew` keeps "draft" from becoming a string, and makes the lists readonly */
+type Loose<T> = T extends readonly (infer X)[] ? readonly Loose<X>[] : T extends object ? { readonly [K in keyof T]: Loose<T[K]> } : T
+type Starts<D, I> = { [K in keyof D]: K extends keyof I ? Loose<I[K]> | null : "not an input of this act" }
+type NewDraft<D, I> = { [K in keyof D & keyof I]: Required<I>[K] | Extract<D[K], null> }
+type NotStarted<D, I> = Omit<I, keyof D>
+
+/**
+ * A form for a new record. The function gives what stands in it at the start:
+ *
+ *   const form = useNew(act.create_team, () => ({ name: "", lead: false }))
+ *   <input v-model="form.draft.name" />   await form.save()
+ *
+ * After a success a field goes back to its start, unless the person has changed it since it was sent:
+ * the next record may be typed before the answer. After a refusal everything stays. The same sent
+ * again before the answer is one record. An input that is not in the form is given to `save`; null
+ * stands for what is not chosen yet.
+ */
+export function useNew<I extends object, T, F extends string, const D extends Starts<D, I>>(
+  act: Act<I, T, F>,
+  start: () => D,
+) {
+  const form = ref<New>(blank(start()))
+  const press = single()
+  watch(start, now => followStart(form.value, now))
+  watch(
+    () => act.left.length,
+    () => {
+      const at = act.left.findIndex(l => refill(form.value, l.input))
+      if (at >= 0) act.left.splice(at, 1)
+    },
+    { immediate: true },
+  )
+
+  function save(
+    ...[rest, options]: object extends NotStarted<D, I> ? [rest?: NotStarted<D, I>, options?: Options] : [rest: NotStarted<D, I>, options?: Options]
+  ): Promise<Reply<T>> {
+    const sent = filled(form.value)
+    return press([sent, rest], async () => {
+      const reply = await act({ ...rest, ...sent } as unknown as I, options)
+      if (reply.ok) created(form.value, sent, start())
+      return reply
+    })
+  }
+
+  return reactive({
+    /** for `v-model` */
+    draft: computed(() => form.value.draft as NewDraft<D, I>),
+    /** `rest`: the inputs that are not in the form */
+    save,
+    /** what the person has written is dropped */
+    reset() {
+      form.value = blank(start())
+    },
+  })
 }
 
 /**

@@ -84,9 +84,19 @@ defmodule AshLiveVue.Upload do
 
       {_, nil} ->
         given = for {arg, {[_ | _], _}} <- files, into: %{}, do: {arg.name, picked(socket, arg)}
-        add = opts[:add] || fn _assigns -> %{} end
-        {:ok, %{act | opts: Keyword.put(opts, :add, &Map.merge(add.(&1), given))}}
+        {:ok, give(act, given)}
     end
+  end
+
+  @doc false
+  # the act with these files, name of the argument -> `Plug.Upload`
+  def give(act, files) when files == %{}, do: act
+
+  def give(%{opts: opts} = act, files) do
+    add = opts[:add] || fn _assigns -> %{} end
+    # nil: nothing to act on
+    with_files = fn assigns -> if more = add.(assigns), do: Map.merge(more, files) end
+    %{act | opts: Keyword.put(opts, :add, with_files)}
   end
 
   # read, not taken: the file is there for another try when the act is refused

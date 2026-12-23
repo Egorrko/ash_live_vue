@@ -7,7 +7,10 @@ defmodule AshLiveVue.Test do
   import ExUnit.Assertions
   import Phoenix.LiveViewTest
 
-  @doc "The answer of the act; the keys of `input` are those of the page (`teamId`)."
+  @doc """
+  The answer of the act; the keys of `input` are those of the page (`teamId`). `extra`: what else the
+  page sends, `%{"was" => %{name: ["Sales"]}}` for what a field was in its form.
+  """
   def act(view, name, input \\ %{}, extra \\ %{}) do
     push(view, Map.merge(%{"act" => to_string(name), "input" => input, "id" => "test"}, extra))
   end

@@ -94,24 +94,46 @@ defmodule AshLiveVue.Check do
     for source <- AshLiveVue.on(screen, name), resource = AshLiveVue.resource(source) do
       cond do
         not resource?(resource) ->
-          not_resource(at, "#{what} waits for changes of", resource)
+          [not_resource(at, "#{what} waits for changes of", resource)]
 
         Notifier not in Info.notifiers(resource) ->
-          Mistake.new(
-            at,
-            "#{what} waits for changes of #{inspect(resource)}, which tells of none",
-            word: resource,
-            help:
-              "add #{inspect(Notifier)} to the notifiers of #{inspect(resource)}:\n" <>
-                "use Ash.Resource, notifiers: [#{inspect(Notifier)}], ..."
-          )
+          [
+            Mistake.new(
+              at,
+              "#{what} waits for changes of #{inspect(resource)}, which tells of none",
+              word: resource,
+              help:
+                "add #{inspect(Notifier)} to the notifiers of #{inspect(resource)}:\n" <>
+                  "use Ash.Resource, notifiers: [#{inspect(Notifier)}], ..."
+            )
+          ]
 
         true ->
-          nil
+          narrowed(source, at, what)
       end
     end
-    |> Enum.reject(&is_nil/1)
+    |> Enum.concat()
   end
+
+  # a name that is not in the message never matches
+  defp narrowed({resource, owner}, at, what) do
+    told = Notifier.keys(resource)
+
+    for {name, _} <- owner, name not in told do
+      Mistake.new(
+        at,
+        "#{what} waits for changes of #{inspect(resource)} by #{inspect(name)}, which no change tells",
+        word: name,
+        note: "it tells #{Mistake.list(told)}",
+        help: [
+          Mistake.near(name, told),
+          "`on: [#{resource |> Module.split() |> List.last()}]` hears all of them, the loader picks its own"
+        ]
+      )
+    end
+  end
+
+  defp narrowed(_resource, _at, _what), do: []
 
   ## state
 

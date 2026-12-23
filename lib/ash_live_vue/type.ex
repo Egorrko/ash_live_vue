@@ -36,6 +36,28 @@ defmodule AshLiveVue.Type do
     end
   end
 
+  @doc "A value that is compared as a whole, in the page and in the database: no map, no record."
+  def plain?({:array, type}, constraints), do: plain?(type, constraints[:items] || [])
+
+  def plain?(type, constraints) do
+    cond do
+      type in @strings or type in [Ash.Type.Integer, Ash.Type.Float] -> true
+      type in [Ash.Type.Boolean, Ash.Type.Atom] or enum?(type) -> true
+      new_type?(type) -> plain?(Ash.Type.NewType.subtype_of(type), sub(type, constraints))
+      true -> false
+    end
+  end
+
+  @doc "What a page shows as it shows nil; nil: the type has no such value."
+  def empty({:array, _type}), do: []
+  def empty(type) when type in [Ash.Type.String, Ash.Type.CiString], do: ""
+
+  def empty(type),
+    do:
+      if(not enum?(type) and new_type?(type),
+        do: type |> Ash.Type.NewType.subtype_of() |> empty()
+      )
+
   def nullable(ts, true), do: ts <> " | null"
   def nullable(ts, _), do: ts
 

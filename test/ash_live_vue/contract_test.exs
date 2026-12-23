@@ -103,6 +103,13 @@ defmodule AshLiveVue.ContractTest do
     assert log =~ "the answer of act :later"
   end
 
+  test "the test that presses everything finds it too", %{conn: conn} do
+    open = fn -> live_isolated(conn, Index) end
+    failed = fn -> AshLiveVue.Fuzz.check!(open, seed: 1, except: [:later]) end
+    assert assert_raise(ExUnit.AssertionError, failed).message =~ "the answer of act :renamed"
+    assert %{skipped: [:tiles]} = AshLiveVue.Fuzz.check!(open, except: [:later, :renamed])
+  end
+
   test "the options of an ask", %{view: view} do
     assert %{ok: true} = ask(view, :tiles, ["a"], %{"page" => 1})
     assert died(fn -> ask(view, :tiles, ["a"], %{"pge" => 1}) end) =~ "the ask of run :tiles"

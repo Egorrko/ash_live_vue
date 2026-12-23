@@ -32,6 +32,10 @@ await act.rename_team({ id, name })
   TypeScript); the server checks again.
 - `instant`: the change is shown at once and taken back on a refusal.
 - `once`: the call survives a lost connection and a reload, and is carried out once.
+- `useNew(act.create_team, () => ({ name: "" }))`: a form for a new record. The next one may be typed
+  before the answer; a refusal leaves the text, a second press makes no second record.
+- `useEdit(act.rename_team, () => team)`: a form that two people may have open at once. It sends the
+  changed fields; one that another person has changed meanwhile is a refusal, not a lost change.
 - `run`: a long query, or an answer that comes in parts; the page may stop it or ask for more.
 - `upload`: a picked file with its progress and cancel, given to an act by `files:`.
 
@@ -51,7 +55,8 @@ error: act :several hides :usre_id, the action takes no such input
 
 With [live_vue_contract](https://github.com/Egorrko/live_vue_contract) beside it, tests and
 development also compare what an act answers with the type the page was promised
-(`AshLiveVue.Contract`).
+(`AshLiveVue.Contract`). `AshLiveVue.Rights` keeps who may call which act as a table in a committed
+file: access opened by accident is a changed line of the diff.
 
 The options are in the docs of `AshLiveVue`. An event of the screen's own is still possible with
 `handle_event`.
