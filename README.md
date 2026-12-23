@@ -79,7 +79,7 @@ ash_live_vue: [out: "assets/lib/screens"],
 deps: [
   {:ash_live_vue, github: "Egorrko/ash_live_vue", ref: "<commit>"},
   # LiveVue 1.2.3 with fixes: no update is lost or applied twice while a call waits for its answer
-  {:live_vue, github: "Egorrko/live_vue", ref: "6e2ee3c4b2d26aabe9b3473dbd2344f962951d90", override: true}
+  {:live_vue, github: "Egorrko/live_vue", ref: "6284a38c03c52aa8a75c5b6b42e8843c84ad6156", override: true}
 ]
 
 # config/config.exs

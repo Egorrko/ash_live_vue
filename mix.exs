@@ -25,7 +25,7 @@ defmodule AshLiveVue.MixProject do
       # LiveVue with the fixes of our fork; the library itself runs on 1.2.3 of Hex too
       {:live_vue,
        github: "Egorrko/live_vue",
-       ref: "6e2ee3c4b2d26aabe9b3473dbd2344f962951d90",
+       ref: "6284a38c03c52aa8a75c5b6b42e8843c84ad6156",
        override: true,
        only: [:dev, :test]},
       {:live_vue_contract,
