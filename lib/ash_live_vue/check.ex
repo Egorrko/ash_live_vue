@@ -6,12 +6,13 @@ defmodule AshLiveVue.Check do
   alias Ash.Resource.Info
   alias AshLiveVue.{Act, Mistake, Notifier, Run}
 
-  @act ~w(refused add hide read show returns then files instant once async)a
+  @act ~w(refused actor add hide read show returns then files instant once async)a
   @data ~w(on async loading failed)a
   @state ~w(type check)a
   @run ~w(start on value show keep part stop ask ask_type refused runner ids next changed)a
 
   @functions %{
+    actor: {[1], "(assigns) -> actor"},
     add: {[1], "(assigns) -> inputs"},
     show: {[2], "(result, assigns) -> answer"},
     # of a run

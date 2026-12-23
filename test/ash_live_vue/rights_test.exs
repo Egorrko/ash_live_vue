@@ -105,6 +105,19 @@ defmodule AshLiveVue.RightsTest do
     end
   end
 
+  test "`actor:` names who calls when it is not the signed-in user" do
+    act = %Act{name: :c, resource: Team, action: :create, opts: [actor: & &1.asks]}
+    input = %{"name" => unique("asked")}
+    admin = person(admin: true)
+
+    assert %{ok: true} = Act.run(act, input, %{current_user: nil, asks: admin})
+    # the signed-in one does not stand in for a missing one
+    input = %{"name" => unique("nobody")}
+
+    assert %{ok: false, code: "forbidden"} =
+             Act.run(act, input, %{current_user: admin, asks: nil})
+  end
+
   test "a resource with no authorizer at all: a compile error" do
     act = %Act{name: :c, resource: NoAuthorizer, action: :create}
     assert [%{title: title}] = AshLiveVue.Check.act(act)

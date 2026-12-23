@@ -13,7 +13,7 @@ defmodule AshLiveVue.Act do
     work = fn ->
       with {:ok, input} <- input(act, input),
            {:ok, input} <- add(act, input, assigns),
-           {:ok, result} <- call(act, input, assigns[:current_user], once),
+           {:ok, result} <- call(act, input, actor(act, assigns), once),
            {:ok, shown} <- show(act, result, assigns) do
         {:ok, answer(act, shown), result}
       end
@@ -64,6 +64,10 @@ defmodule AshLiveVue.Act do
   end
 
   defp named(act), do: "act #{inspect(act.name)} (#{Mistake.place(act.at)})"
+
+  # who calls: the signed-in user, or whom the screen names
+  defp actor(%{opts: opts}, assigns),
+    do: if(f = opts[:actor], do: f.(assigns), else: assigns[:current_user])
 
   @doc "An error that says nothing of its cause."
   def unknown, do: Ash.Error.Unknown.exception(errors: [])

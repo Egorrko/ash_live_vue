@@ -39,6 +39,8 @@ defmodule AshLiveVue do
       `use AshLiveVue, refused: t("...")` for every act that has none
     * `:add` - assigns -> inputs that the server fills in; the page neither sees nor sends them;
       nil: the screen has nothing to act on, the act is refused as `gone`
+    * `:actor` - assigns -> who calls it, when that is not `@current_user`: a person known by an
+      e-mail and not signed in yet
     * `:read` - the read action that finds the record, when the primary one does not see it
       (an archived one)
     * `:show` - (result, assigns) -> the answer for the page, when the result itself is not one
