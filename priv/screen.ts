@@ -6,7 +6,8 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, type R
 import { useLiveEvent, useLiveVue, type UploadConfig, type UploadEntry } from "live_vue"
 import { check, type Field, type Problem } from "./form"
 
-export type Refusal = { ok: false; code: string; error: string }
+/** `field`: the input that the error is about, when it is about one */
+export type Refusal = { ok: false; code: string; error: string; field?: string }
 export type Reply<T> = { ok: true; data: T } | Refusal
 type Acts = Record<string, { input: object; data: unknown }>
 type Form = Record<string, Field & Record<string, unknown>>

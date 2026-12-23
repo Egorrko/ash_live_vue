@@ -100,6 +100,38 @@ defmodule BothSides.Compiler do
     end
   end
 
+  @doc "The line of the call that `reason` is about, in the function `k`; the line of `k` for another reason."
+  def line({m, f, a}, reason) do
+    clauses = with %{} = all <- defs(m), do: all[{f, a}]
+
+    called =
+      case reason do
+        {:primitive, m, fa} -> {m, fa}
+        {:inexact_math, fa} -> {:math, fa}
+        {:calls, {m, f, a}} -> {m, "#{f}/#{a}"}
+        _ -> nil
+      end
+
+    clauses = clauses || []
+
+    call =
+      for {_, _, _, body} <- clauses, reduce: nil do
+        nil -> body |> Macro.prewalker() |> Enum.find_value(&at_call(&1, called))
+        line -> line
+      end
+
+    call || Enum.find_value(clauses, fn {meta, _, _, _} -> meta[:line] end)
+  end
+
+  defp at_call({{:., _, [m, f]}, meta, args}, {m, fa}) when is_atom(m) and is_list(args),
+    do: if("#{f}/#{length(args)}" == to_string(fa), do: meta[:line])
+
+  # a function of the same module
+  defp at_call({f, meta, args}, {_m, fa}) when is_atom(f) and is_list(args),
+    do: if("#{f}/#{length(args)}" == to_string(fa), do: meta[:line])
+
+  defp at_call(_node, _called), do: nil
+
   @doc """
   Which file a function goes to: its module's own, or the shared one when another module needs it
   too. `outs` is `[{module, fns}]`. Returns `{shared, %{module => own}}`, both `%{mfa => compiled}`.

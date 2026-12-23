@@ -165,8 +165,9 @@ defmodule AshLiveVue.OnceTest do
 
   test "once with a declared after_transaction: a compile error" do
     act = %Act{name: :c, resource: Guarded, action: :create, opts: [once: true]}
-    assert_raise ArgumentError, ~r/after_transaction/, fn -> Act.check!(act) end
-    assert Act.check!(%{act | opts: []}) == nil
+    assert [%{title: title}] = AshLiveVue.Check.act(act)
+    assert title =~ "after_transaction"
+    assert AshLiveVue.Check.act(%{act | opts: []}) == []
   end
 
   test "once: no letter if the transaction rolled back (show refused)" do

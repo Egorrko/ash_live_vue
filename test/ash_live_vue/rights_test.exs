@@ -2,6 +2,8 @@ defmodule AshLiveVue.RightsTest do
   @moduledoc "What the page asks for is checked for the one who asks."
   use Demo.Case, async: true
 
+  import ExUnit.CaptureLog
+
   alias AshLiveVue.Act
 
   defmodule Domain do
@@ -90,14 +92,23 @@ defmodule AshLiveVue.RightsTest do
     act = %Act{name: :c, resource: NoPolicy, action: :create}
 
     for key <- ~w(secret inner id currentUser actor authorize? __struct__) do
-      assert %{ok: false, code: "invalid"} =
-               Act.run(act, %{"name" => "x", key => "1"}, %{current_user: nil})
+      log =
+        capture_log(fn ->
+          assert %{ok: false, code: "no_act", error: text} =
+                   Act.run(act, %{"name" => "x", key => "1"}, %{current_user: nil})
+
+          # the person is not told the names of the server
+          refute text =~ key
+        end)
+
+      assert log =~ ~s(the page sends "#{key}" to act :c)
     end
   end
 
   test "a resource with no authorizer at all: a compile error" do
     act = %Act{name: :c, resource: NoAuthorizer, action: :create}
-    assert_raise ArgumentError, ~r/no authorizer/, fn -> Act.check!(act) end
+    assert [%{title: title}] = AshLiveVue.Check.act(act)
+    assert title =~ "no authorizer"
   end
 
   test "an act by the rights of the person, seen on their screen at once", %{conn: conn} do

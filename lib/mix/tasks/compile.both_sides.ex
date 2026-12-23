@@ -23,8 +23,7 @@ defmodule Mix.Tasks.Compile.BothSides do
       if problems == [], do: File.write!(stamp, state(ebin, out)), else: File.rm(stamp)
       diagnostics = Enum.map(problems, &diagnostic/1)
 
-      for d <- diagnostics,
-          do: Mix.shell().error("** #{Path.relative_to_cwd(d.file)}:#{d.position}: #{d.message}")
+      for d <- diagnostics, do: Mix.shell().error("error: #{d.message}\n")
 
       {if(problems == [], do: :ok, else: :error), diagnostics}
     end
@@ -42,13 +41,15 @@ defmodule Mix.Tasks.Compile.BothSides do
     |> Base.encode16()
   end
 
-  defp diagnostic({module, line, text}) do
+  defp diagnostic({_module, mistake}) do
+    {file, _line} = mistake.at
+
     %Mix.Task.Compiler.Diagnostic{
       compiler_name: "both_sides",
-      file: to_string(module.module_info(:compile)[:source]),
-      position: line,
+      file: Path.absname(file),
+      position: AshLiveVue.Mistake.position(mistake),
       severity: :error,
-      message: text
+      message: AshLiveVue.Mistake.show(mistake)
     }
   end
 end

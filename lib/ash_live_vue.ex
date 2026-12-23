@@ -95,26 +95,35 @@ defmodule AshLiveVue do
   A kind of declaration of the application's own: `AshLiveVue.Kind`.
   What the page is promised against what it gets, in tests: `AshLiveVue.Contract`.
 
+  ## mistakes
+
+  `mix compile` checks what the screen declares and says every mistake at once: the line, the word,
+  what the action takes, what to write instead (`AshLiveVue.Mistake`). What it refuses would be a
+  silent failure on the screen: a resource nobody hears, an input nobody gives, an answer that does
+  not reach the page. A call that the screen cannot take is a warning in the log; the check that made
+  a policy refuse an act is in the log of the level `debug`.
+
   ## config
 
       config :ash_live_vue,
         pubsub: MyApp.PubSub,
         repo: MyApp.Repo,                        # for once
-        error: {MyAppWeb.ErrorText, :from},      # (error, refused) -> text
+        error: {MyAppWeb.ErrorText, :from},      # (error, refused) -> text | {text, field}
         read_failed: {MyAppWeb.Load, :failed},   # (socket, error) -> socket
         runner: MyApp.Runs,                      # for run
         carry: {MyApp.Scope, :carry}             # wraps the function of a task
 
   All but `pubsub` may be left out. Without `error` the page gets short English texts: of a check
   that failed, its message; of a failure, only that there was one. An action refuses in words with
-  `AshLiveVue.Refusal`. Without `read_failed` a failed `async` read is a flash, any other raises.
+  `AshLiveVue.Refusal`. An error about one input of the page names it: `field` of the refusal; for an
+  error of its own the application gives `{text, field}`. Without `read_failed` a failed `async` read is a flash, any other raises.
   """
   import Phoenix.Component, only: [assign: 3]
   import Phoenix.LiveView
 
   require Logger
 
-  alias AshLiveVue.{Act, Contract, NoAct, Notifier, Upload}
+  alias AshLiveVue.{Act, Contract, Mistake, NoAct, Notifier, Upload}
 
   @flush_ms 50
   @task_done {:ash_live_vue, :task_done}
@@ -140,6 +149,7 @@ defmodule AshLiveVue do
       Module.register_attribute(__MODULE__, :ash_data, accumulate: true)
       Module.register_attribute(__MODULE__, :ash_acts, accumulate: true)
       Module.register_attribute(__MODULE__, :ash_state, accumulate: true)
+      Module.register_attribute(__MODULE__, :ash_at, accumulate: true)
       @ash_screen unquote(Keyword.delete(opts, :refused))
       # read at each call: the words are in the language of the person
       def __ash_refused__, do: unquote(opts[:refused])
@@ -150,6 +160,7 @@ defmodule AshLiveVue do
 
   defmacro data(names, loader, opts \\ []) do
     quote do
+      @ash_at {{:data, unquote(names)}, unquote(at(__CALLER__))}
       @ash_data unquote(names)
       def __ash_data__(unquote(names)), do: {unquote(loader), unquote(opts)}
     end
@@ -157,12 +168,14 @@ defmodule AshLiveVue do
 
   defmacro act(name, resource, action, opts \\ []) do
     quote do
+      @ash_at {{:act, unquote(name)}, unquote(at(__CALLER__))}
       @ash_acts unquote(name)
       def __ash_act__(unquote(to_string(name))),
         do: %Act{
           name: unquote(name),
           resource: unquote(resource),
           action: unquote(action),
+          at: unquote(at(__CALLER__)),
           opts: Keyword.put_new(unquote(opts), :refused, __ash_refused__())
         }
     end
@@ -170,6 +183,7 @@ defmodule AshLiveVue do
 
   defmacro state(name, default, opts \\ []) do
     quote do
+      @ash_at {{:state, unquote(name)}, unquote(at(__CALLER__))}
       @ash_state unquote(name)
       def __ash_state__(unquote(name)), do: {unquote(default), unquote(opts)}
     end
@@ -194,16 +208,20 @@ defmodule AshLiveVue do
   @doc "Declares a part of a kind (`AshLiveVue.Kind`)."
   defmacro part(kind, name, opts) do
     quote do
+      @ash_at {{:part, unquote(name)}, unquote(at(__CALLER__))}
       @ash_parts {unquote(kind), unquote(name)}
       def __ash_part__(unquote(name)), do: unquote(opts)
     end
   end
 
   defmacro __before_compile__(env) do
-    acts = Module.get_attribute(env.module, :ash_acts)
-    if acts != Enum.uniq(acts), do: raise(CompileError, description: "two acts of one name")
+    placed = env.module |> Module.get_attribute(:ash_at) |> Enum.reverse()
+    once!(placed)
 
     quote do
+      def __ash_at__(kind, name),
+        do: List.keyfind(@ash_at, {kind, name}, 0, {nil, nil}) |> elem(1)
+
       def __ash_act__(_), do: nil
 
       def __ash_screen__,
@@ -214,6 +232,25 @@ defmodule AshLiveVue do
           state: Enum.reverse(@ash_state),
           parts: Enum.reverse(@ash_parts)
         }
+    end
+  end
+
+  # where a declaration stands, for `AshLiveVue.Mistake`; a macro that declares it: its call
+  defp at(caller), do: {Path.relative_to_cwd(caller.file), caller.line}
+
+  defp once!(placed) do
+    for {{kind, name}, [first, second | _]} <-
+          Enum.group_by(placed, &elem(&1, 0), &elem(&1, 1)) do
+      {file, line} = second
+
+      mistake =
+        Mistake.new(second, "#{kind} #{inspect(name)} is declared twice",
+          word: if(is_atom(name), do: name),
+          note: "first at #{Mistake.place(first)}",
+          help: "rename one of them"
+        )
+
+      raise CompileError, file: file, line: line, description: Mistake.show(mistake)
     end
   end
 
@@ -377,8 +414,12 @@ defmodule AshLiveVue do
 
   defp handle_event("ash", %{"act" => name, "input" => %{} = input} = params, socket) do
     case screen(socket).__ash_act__(name) do
-      nil -> {:halt, no_act(), socket}
-      act -> run(act, input, params, socket)
+      nil ->
+        stray(socket, "calls act", name, screen(socket).__ash_screen__().acts)
+        {:halt, no_act(), socket}
+
+      act ->
+        run(act, input, params, socket)
     end
   end
 
@@ -389,7 +430,9 @@ defmodule AshLiveVue do
       {reply, socket} = kind.event(name, screen(socket).__ash_part__(name), payload, socket)
       {:halt, reply, socket}
     else
-      _ -> {:halt, %{ok: false, code: "bad_event", error: ""}, socket}
+      _ ->
+        stray(socket, "asks for", name, Keyword.values(parts(socket)))
+        {:halt, %{ok: false, code: "bad_event", error: ""}, socket}
     end
   end
 
@@ -400,6 +443,7 @@ defmodule AshLiveVue do
     screen = screen(socket)
     known = Map.new(screen.__ash_screen__().state, &{Act.camel(&1), &1})
     given = for {k, v} <- values, name = known[k], v != socket.assigns[name], do: {name, v}
+    for {k, _} <- values, known[k] == nil, do: stray(socket, "sets", k, Map.keys(known))
 
     good? = fn {name, value} ->
       {default, opts} = screen.__ash_state__(name)
@@ -411,12 +455,30 @@ defmodule AshLiveVue do
       end
     end
 
-    if Enum.all?(given, good?) do
+    bad = Enum.reject(given, good?)
+
+    if bad == [] do
       Contract.state!(screen, given)
 
       {:halt, %{ok: true},
        socket |> Phoenix.Component.assign(given) |> refresh(Keyword.keys(given))}
     else
+      for {name, value} <- bad do
+        {default, opts} = screen.__ash_state__(name)
+
+        :state
+        |> screen.__ash_at__(name)
+        |> Mistake.new("the page sets #{inspect(name)} to #{Mistake.given(value)}",
+          word: name,
+          note:
+            if(opts[:check],
+              do: "its `check:` refuses that",
+              else: "its default is #{inspect(default, limit: 5)}, and only that kind is taken"
+            )
+        )
+        |> Mistake.warn()
+      end
+
       {:halt, %{ok: false, code: "invalid", error: ""}, socket}
     end
   end
@@ -442,6 +504,20 @@ defmodule AshLiveVue do
   end
 
   defp no_act, do: Act.refusal(%{opts: []}, %NoAct{})
+
+  # a page opened before a deploy, or a mistake in this one: the log says which name it is
+  defp stray(socket, does, name, names) do
+    screen = screen(socket)
+
+    Mistake.warn(
+      Mistake.new(
+        nil,
+        "the page #{does} #{Mistake.given(name)}, #{inspect(screen)} declares no such",
+        note: "it has #{Mistake.list(names)}",
+        help: Mistake.near(name, names)
+      )
+    )
+  end
 
   # the kinds that `AshLiveVue.Gen` writes into the type of a state
   defp same_kind?(default, value) when is_boolean(default), do: is_boolean(value)

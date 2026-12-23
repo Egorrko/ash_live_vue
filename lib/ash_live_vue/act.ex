@@ -4,9 +4,10 @@ defmodule AshLiveVue.Act do
 
   require Logger
 
-  alias AshLiveVue.{NoAct, Once, Type}
+  alias AshLiveVue.{Mistake, NoAct, Once, Type}
 
-  defstruct [:name, :resource, :action, opts: []]
+  # `at`: where the screen declares it, `{file, line}`
+  defstruct [:name, :resource, :action, :at, opts: []]
 
   def run(act, input, assigns, once \\ nil) do
     work = fn ->
@@ -30,7 +31,7 @@ defmodule AshLiveVue.Act do
   rescue
     error ->
       Logger.error(
-        "act #{inspect(act.name)} raised: " <> Exception.format(:error, error, __STACKTRACE__),
+        "#{named(act)} raised: " <> Exception.format(:error, error, __STACKTRACE__),
         crash_reason: {error, __STACKTRACE__}
       )
 
@@ -54,13 +55,15 @@ defmodule AshLiveVue.Act do
   rescue
     error ->
       Logger.error(
-        ":then of act #{inspect(act.name)} raised: " <>
+        ":then of #{named(act)} raised: " <>
           Exception.format(:error, error, __STACKTRACE__),
         crash_reason: {error, __STACKTRACE__}
       )
 
       socket
   end
+
+  defp named(act), do: "act #{inspect(act.name)} (#{Mistake.place(act.at)})"
 
   @doc "An error that says nothing of its cause."
   def unknown, do: Ash.Error.Unknown.exception(errors: [])
@@ -71,15 +74,55 @@ defmodule AshLiveVue.Act do
   def refusal(act, error) do
     refused = act.opts[:refused] || "forbidden"
 
-    text =
+    {text, field} =
       case {said(error), AshLiveVue.config(:error)} do
-        {text, _} when text != nil -> text
-        {nil, nil} -> words(error, refused)
-        {nil, {m, f}} -> apply(m, f, [error, refused])
+        {text, _} when text != nil -> {text, field(act, error)}
+        {nil, nil} -> {words(error, refused), field(act, error)}
+        {nil, {m, f}} -> m |> apply(f, [error, refused]) |> with_field(act, error)
       end
 
-    %{ok: false, code: code(error), error: text}
+    why(act, error)
+    reply = %{ok: false, code: code(error), error: text}
+    if field, do: Map.put(reply, :field, field), else: reply
   end
+
+  # "forbidden" says nothing to the one who writes the policy: which check refused
+  defp why(%{resource: _} = act, error) do
+    with %Ash.Error.Forbidden.Policy{} = refused <- policy(error) do
+      Logger.debug(fn ->
+        "#{named(act)} is refused by a policy:\n" <>
+          Ash.Error.Forbidden.Policy.report(refused, help_text?: false)
+      end)
+    end
+  end
+
+  defp why(_act, _error), do: nil
+
+  defp policy(%Ash.Error.Forbidden.Policy{} = error), do: error
+  defp policy(%{errors: errors}) when is_list(errors), do: Enum.find_value(errors, &policy/1)
+  defp policy(_error), do: nil
+
+  # the application knows the field of an error of its own
+  defp with_field({text, field}, _act, _error), do: {text, field && camel(field)}
+  defp with_field(text, act, error), do: {text, field(act, error)}
+
+  # the input of the page that the error is about: a hidden one is none of its business
+  defp field(%{resource: _} = act, error) do
+    names = for i <- inputs(act), do: i.name
+    if found = error |> about() |> Enum.find(&(&1 in names)), do: camel(found)
+  end
+
+  defp field(_act, _error), do: nil
+
+  defp about(%{errors: errors}) when is_list(errors), do: Enum.flat_map(errors, &about/1)
+
+  defp about(%{} = error) do
+    List.wrap(Map.get(error, :path)) ++
+      List.wrap(Map.get(error, :field) || Map.get(error, :argument)) ++
+      List.wrap(Map.get(error, :fields))
+  end
+
+  defp about(_error), do: []
 
   @doc """
   The text of an error where the application gives none (`config :ash_live_vue, error:`): what a
@@ -139,49 +182,6 @@ defmodule AshLiveVue.Act do
 
   def record?(act), do: action(act).type in [:update, :destroy]
 
-  @doc "Raises for an act that cannot work as declared."
-  def check!(%{resource: resource, opts: opts} = act) do
-    action = action(act)
-
-    changes =
-      for %{change: {module, _}} <- Ash.Resource.Info.action_changes(resource, action), do: module
-
-    wrong =
-      cond do
-        Ash.Resource.Info.authorizers(resource) == [] ->
-          "#{inspect(resource)} has no authorizer: anybody could call it"
-
-        opts[:async] && opts[:once] ->
-          "async: true and once: true do not go together"
-
-        opts[:async] && opts[:then] ->
-          "async: true and :then do not go together"
-
-        # a repeat gets the answer back from JSON, with other keys than the first had
-        opts[:once] && opts[:then] ->
-          "once: true and :then do not go together, the page's `after` does it"
-
-        # the files are those of the LiveView, a repeat finds them gone
-        opts[:files] && (opts[:async] || opts[:once]) ->
-          "files: does not go together with async: true or once: true"
-
-        public = Enum.find(opts[:files] || [], &AshLiveVue.Upload.argument(act, &1).public?) ->
-          "the argument #{inspect(public)} takes a file: public?: false, or the page names a path"
-
-        opts[:once] && Ash.Resource.Change.AfterTransaction in changes ->
-          once_hook(act)
-
-        true ->
-          nil
-      end
-
-    if wrong, do: raise(ArgumentError, "act #{inspect(act.name)}: #{wrong}")
-  end
-
-  # the hook would run inside the transaction of `AshLiveVue.Once`, before anything is committed
-  defp once_hook(act),
-    do: "once: true, but #{inspect(act.resource)}.#{act.action} has an after_transaction hook"
-
   defp input(act, given) do
     known = Map.new(inputs(act), &{camel(&1.name), &1.name})
     known = if record?(act), do: Map.put(known, "id", :id), else: known
@@ -191,22 +191,31 @@ defmodule AshLiveVue.Act do
         # a map would find a record by another field
         if record?(act) and not (is_binary(given["id"]) or is_integer(given["id"])),
           do:
-            {:error,
-             Ash.Error.Invalid.InvalidPrimaryKey.exception(
-               resource: act.resource,
-               value: given["id"]
-             )},
+            stray(
+              act,
+              "the page calls act #{inspect(act.name)} with the id #{Mistake.given(given["id"])}"
+            ),
           else: {:ok, Map.new(given, fn {k, v} -> {known[k], v} end)}
 
       [unknown | _] ->
-        {:error,
-         Ash.Error.Invalid.NoSuchInput.exception(
-           resource: act.resource,
-           action: act.action,
-           input: unknown,
-           inputs: Map.values(known)
-         )}
+        stray(act, "the page sends #{Mistake.given(unknown)} to act #{inspect(act.name)}",
+          note: "it takes #{Mistake.list(Map.keys(known))}",
+          help: hidden(act, unknown) || Mistake.near(unknown, Map.keys(known))
+        )
     end
+  end
+
+  # a page of another version, or a mistake in this one: the person reloads it, the log says what
+  defp stray(act, title, opts \\ []) do
+    Mistake.warn(Mistake.new(act.at, title, [word: act.name] ++ opts))
+    {:error, %NoAct{}}
+  end
+
+  defp hidden(act, unknown) do
+    all = inputs(%{act | opts: Keyword.delete(act.opts, :hide)}) ++ action(act).arguments
+
+    if Enum.any?(all, &(camel(&1.name) == unknown)),
+      do: "the action takes it, but not from a page: it is in `hide:` or `public?: false`"
   end
 
   # nil: the screen has nothing to act on, its document is gone
@@ -263,7 +272,12 @@ defmodule AshLiveVue.Act do
     end
   end
 
-  # hooks that a change adds are known only now (`check!/1` sees the declared ones)
+  @doc false
+  def once_hook(act) do
+    "act #{inspect(act.name)} is `once: true`, but #{inspect(act.resource)}.#{act.action} has an after_transaction hook"
+  end
+
+  # hooks that a change adds are known only now (`AshLiveVue.Check` sees the declared ones)
   defp hooks!(%{after_transaction: [_ | _]}, act, once) when once != nil,
     do: raise(ArgumentError, once_hook(act))
 

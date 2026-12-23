@@ -24,7 +24,12 @@ defmodule BothSides.GenTest do
 
   test "what the browser cannot run is an error with the reason", %{tmp_dir: dir} do
     problems = BothSides.Gen.write([Shop.Bad], dir, :shop)
-    text = Enum.map_join(problems, "\n", fn {Shop.Bad, line, text} -> "#{line}: #{text}" end)
+    text = Enum.map_join(problems, "\n", fn {Shop.Bad, m} -> AshLiveVue.Mistake.show(m) end)
+    # the call in the way is underlined where it stands
+    assert text =~
+             ~r/ --> test\/support\/bad.ex:11:23\n.*\n.*:ets.lookup\(:shop, id\)\n.*\^{11}\n/
+
+    assert text =~ "help: pass its result as an argument"
 
     assert text =~
              "load/1 cannot run in the browser: calls :ets.lookup/2 (through Shop.Bad.fetch/1)" or

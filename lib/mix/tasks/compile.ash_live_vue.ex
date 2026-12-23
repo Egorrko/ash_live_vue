@@ -8,6 +8,8 @@ defmodule Mix.Tasks.Compile.AshLiveVue do
   """
   use Mix.Task.Compiler
 
+  alias AshLiveVue.Mistake
+
   @impl true
   def run(_args) do
     config = Mix.Project.config()
@@ -22,22 +24,35 @@ defmodule Mix.Tasks.Compile.AshLiveVue do
       if problems == [], do: File.write!(stamp, state(ebin, out)), else: File.rm(stamp)
       if problems == [], do: contract(config)
 
-      for {module, text} <- problems,
-          do: Mix.shell().error("** #{inspect(module)}: #{text}")
+      for {_module, mistake} <- problems,
+          do: Mix.shell().error("error: #{Mistake.show(mistake)}\n")
 
-      diagnostics =
-        for {module, text} <- problems do
-          %Mix.Task.Compiler.Diagnostic{
-            compiler_name: "ash_live_vue",
-            file: to_string(module.module_info(:compile)[:source]),
-            position: 0,
-            severity: :error,
-            message: text
-          }
-        end
+      if problems != [], do: Mix.shell().error(summary(problems))
+      diagnostics = Enum.map(problems, &diagnostic/1)
 
       {if(problems == [], do: :ok, else: :error), diagnostics}
     end
+  end
+
+  defp summary(problems) do
+    screens = for {module, _} <- problems, uniq: true, do: inspect(module)
+    "ash_live_vue: #{length(problems)} mistake(s) in #{Enum.join(screens, ", ")}"
+  end
+
+  defp diagnostic({module, mistake}) do
+    file =
+      case mistake.at do
+        {file, _line} -> Path.absname(file)
+        nil -> to_string(module.module_info(:compile)[:source])
+      end
+
+    %Mix.Task.Compiler.Diagnostic{
+      compiler_name: "ash_live_vue",
+      file: file,
+      position: Mistake.position(mistake),
+      severity: :error,
+      message: Mistake.show(mistake)
+    }
   end
 
   # live_vue_contract ran before the clients were written: their types are read again

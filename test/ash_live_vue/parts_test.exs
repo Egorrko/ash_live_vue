@@ -260,20 +260,30 @@ defmodule AshLiveVue.PartsTest do
     end
 
     test "the page cannot name a path", %{view: view} do
+      # no file is picked: that is said first
       assert %{ok: false, code: "invalid"} = act(view, :read_file, %{doc: "/etc/passwd"})
-      assert %{ok: false, code: "invalid"} = act(view, :maybe, %{doc: "/etc/passwd"})
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert %{ok: false, code: "no_act"} = act(view, :maybe, %{doc: "/etc/passwd"})
+        end)
+
+      assert log =~ "the action takes it, but not from a page"
     end
 
     test "a path from the page is refused at the build, async and once with a file too" do
       check = fn action, opts ->
         act = %{Screen.__ash_act__("read_file") | action: action, opts: [files: [:doc]] ++ opts}
-        AshLiveVue.Act.check!(act)
+        for %{title: title} <- AshLiveVue.Check.act(act), do: title
       end
 
-      assert check.(:maybe, []) == nil
-      assert_raise ArgumentError, ~r/public\?: false/, fn -> check.(:open, []) end
-      assert_raise ArgumentError, ~r/files:/, fn -> check.(:maybe, async: true) end
-      assert_raise ArgumentError, ~r/files:/, fn -> check.(:maybe, once: true) end
+      assert check.(:maybe, []) == []
+      assert [path] = check.(:open, [])
+      assert path =~ "the page could name a path in :doc"
+      assert [async] = check.(:maybe, async: true)
+      assert async =~ "`files:`"
+      assert [once] = check.(:maybe, once: true)
+      assert once =~ "`files:`"
     end
   end
 

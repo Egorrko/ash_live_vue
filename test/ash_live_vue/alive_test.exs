@@ -177,9 +177,8 @@ defmodule AshLiveVue.AliveTest do
 
   test "async with then or once: a compile error" do
     for name <- ["async_then", "async_once", "once_then"] do
-      assert_raise ArgumentError, ~r/do not go together/, fn ->
-        AshLiveVue.Act.check!(Screen.__ash_act__(name))
-      end
+      mistakes = AshLiveVue.Check.act(Screen.__ash_act__(name))
+      assert Enum.any?(mistakes, &(&1.title =~ "do not go together"))
     end
   end
 
