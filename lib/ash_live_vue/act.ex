@@ -150,6 +150,24 @@ defmodule AshLiveVue.Act do
 
   def words(_error, _refused), do: "Something went wrong. Try again."
 
+  # the rule alone: the field goes beside it, and what a person wrote needs no repeating
+  defp plain(%kind{message: message} = error)
+       when is_binary(message) and
+              kind in [
+                Ash.Error.Changes.InvalidAttribute,
+                Ash.Error.Changes.InvalidArgument,
+                Ash.Error.Changes.InvalidChanges,
+                Ash.Error.Action.InvalidArgument,
+                Ash.Error.Query.InvalidArgument
+              ] do
+    error
+    |> Map.get(:vars)
+    |> List.wrap()
+    |> Enum.reduce(message, fn {name, value}, text ->
+      String.replace(text, "%{#{name}}", if(is_binary(value), do: value, else: inspect(value)))
+    end)
+  end
+
   # without the bread crumbs, which name the modules of the application
   defp plain(error), do: error |> Map.replace(:bread_crumbs, []) |> Exception.message()
 

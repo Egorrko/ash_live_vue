@@ -105,6 +105,20 @@ defmodule AshLiveVue.RightsTest do
     end
   end
 
+  test "the default words of a wrong input: the rule, not the field, not what was written" do
+    for kind <- [Ash.Error.Changes.InvalidAttribute, Ash.Error.Changes.InvalidArgument] do
+      error =
+        kind.exception(
+          field: :title,
+          message: "length must be less than or equal to %{max}",
+          vars: [max: 80],
+          value: "secret"
+        )
+
+      assert Act.words(error, "no") == "length must be less than or equal to 80"
+    end
+  end
+
   test "`actor:` names who calls when it is not the signed-in user" do
     act = %Act{name: :c, resource: Team, action: :create, opts: [actor: & &1.asks]}
     input = %{"name" => unique("asked")}
