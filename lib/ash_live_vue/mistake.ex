@@ -77,9 +77,27 @@ defmodule AshLiveVue.Mistake do
   def list([]), do: "nothing"
   def list(names), do: Enum.map_join(names, ", ", &inspect/1)
 
-  @doc "What a page has sent, short: it may send anything."
+  @doc "A name that a page has sent, short: it may send anything."
   @spec given(term()) :: String.t()
-  def given(value), do: inspect(value, limit: 5, printable_limit: 80)
+  def given(name) when is_binary(name), do: inspect(name, printable_limit: 80)
+  def given(other), do: kind(other)
+
+  @doc "What a value is, not what is in it: a person may have written it."
+  @spec kind(term()) :: String.t()
+  def kind(nil), do: "nil"
+  def kind(value) when is_boolean(value), do: "a boolean"
+  def kind(value) when is_number(value), do: "a number"
+  def kind(value) when is_binary(value), do: "a text"
+  def kind(value) when is_list(value), do: "a list"
+
+  def kind(value) when is_map(value) do
+    case value |> Map.keys() |> Enum.take(5) do
+      [] -> "an empty map"
+      keys -> "a map with #{Enum.map_join(keys, ", ", &given/1)}"
+    end
+  end
+
+  def kind(_value), do: "another kind of value"
 
   @doc "Says it in the log: a call of a page that the screen cannot take."
   @spec warn(t()) :: :ok

@@ -35,6 +35,20 @@ await act.rename_team({ id, name })
 - `run`: a long query, or an answer that comes in parts; the page may stop it or ask for more.
 - `upload`: a picked file with its progress and cancel, given to an act by `files:`.
 
+A mistake in a declaration stops `mix compile` with its place and what would be right:
+
+```
+error: act :several hides :usre_id, the action takes no such input
+   --> lib/my_app_web/teams_live.ex:67:25
+   |
+65 |   act :several, Doc, :share,
+   | ...
+67 |     hide: [:table_id, :usre_id, :secret],
+   |                       ^^^^^^^^
+   = MyApp.Doc.share takes :table_id, :user_id
+   = help: did you mean :user_id?
+```
+
 With [live_vue_contract](https://github.com/Egorrko/live_vue_contract) beside it, tests and
 development also compare what an act answers with the type the page was promised
 (`AshLiveVue.Contract`).

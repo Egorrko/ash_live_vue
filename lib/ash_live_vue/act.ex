@@ -193,7 +193,7 @@ defmodule AshLiveVue.Act do
           do:
             stray(
               act,
-              "the page calls act #{inspect(act.name)} with the id #{Mistake.given(given["id"])}"
+              "the page calls act #{inspect(act.name)} with the id as #{Mistake.kind(given["id"])}"
             ),
           else: {:ok, Map.new(given, fn {k, v} -> {known[k], v} end)}
 

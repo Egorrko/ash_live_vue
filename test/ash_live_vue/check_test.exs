@@ -188,7 +188,9 @@ defmodule AshLiveVue.CheckTest do
       assert log =~ ~s(the page calls act "fial")
       assert log =~ "did you mean :fail?"
       assert log =~ ~s(the page sets "paeg")
-      assert log =~ ~s(the page sets :page to "one")
+      assert log =~ "the page sets :page to a text"
+      # what a person wrote is not for the log
+      refute log =~ ~s("one")
       assert log =~ "its default is 0"
     end
 

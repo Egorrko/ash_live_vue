@@ -468,7 +468,7 @@ defmodule AshLiveVue do
 
         :state
         |> screen.__ash_at__(name)
-        |> Mistake.new("the page sets #{inspect(name)} to #{Mistake.given(value)}",
+        |> Mistake.new("the page sets #{inspect(name)} to #{Mistake.kind(value)}",
           word: name,
           note:
             if(opts[:check],
