@@ -135,6 +135,7 @@ defmodule AshLiveVue do
   What the page is promised against what it gets, in tests: `AshLiveVue.Contract`.
   Who may call which act, as a table in a committed file: `AshLiveVue.Rights`.
   A test that presses everything on the screen: `AshLiveVue.Fuzz`.
+  What two people pressing at once carry out twice: `AshLiveVue.AtOnce`.
 
   ## mistakes
 

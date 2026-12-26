@@ -65,7 +65,16 @@ defmodule AshLiveVue.Fuzz.Step do
           do: {Act.camel(i.name), resource}
   end
 
-  defp act(act, seen, socket, fuzz) do
+  @doc "A right input for the act, or nil: the screen has no record to act on."
+  def input(act, seen, fuzz) do
+    case fill(act, seen, fuzz) do
+      {input, [], _rules, _targets} -> input
+      _ -> nil
+    end
+  end
+
+  # the inputs, and those of them that found no record on the screen
+  defp fill(act, seen, fuzz) do
     names = for i <- Act.inputs(act), do: i.name
     rules = BothSides.Ash.form(act.resource, act.action, names)
     targets = Map.new(targets(act))
@@ -83,6 +92,11 @@ defmodule AshLiveVue.Fuzz.Step do
       |> Enum.split_with(&(not match?({_, {:none, _}}, &1)))
 
     input = Map.new(input ++ for({key, {:none, id}} <- missing, do: {key, id}))
+    {input, missing, rules, targets}
+  end
+
+  defp act(act, seen, socket, fuzz) do
+    {input, missing, rules, targets} = fill(act, seen, fuzz)
 
     {input, note} =
       cond do
