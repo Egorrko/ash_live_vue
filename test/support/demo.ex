@@ -90,6 +90,9 @@ defmodule Demo do
   @moduledoc false
   use Ash.Domain
 
+  def migrations,
+    do: [{1, Demo.Migration}, {2, Cases.Migration}, {3, Tools.Migration}, {4, Lists.Migration}]
+
   resources do
     resource Demo.Person
     resource Demo.Team

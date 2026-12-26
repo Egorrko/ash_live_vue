@@ -377,3 +377,34 @@ kind of a person who sees it differently.
   the steps. Make a plain test with `act/3` of them, then fix. Do not hide the failure with `except:`.
 - It does not see rights or meaning: an act that lets a stranger in is a success to it. The tests of
   each act for one who may and one who may not stay.
+
+### Two people at once
+
+```elixir
+test "nothing on the screen of the tools happens twice", %{conn: conn, user: user} do
+  Store.create_tool!(%{name: "Drill"}, actor: user)
+  AshLiveVue.AtOnce.check!(fn -> live(conn, ~p"/tools") end)
+end
+```
+
+It makes the same call of each act eight times one after another, then eight times at once, and fails
+when more get through at once. The tests above call one at a time and never see this. One such test for
+each screen where something may be done only once, or only so many times.
+
+- A failure is a real hole, and a validation cannot close it: it looks before the others have written.
+  Do one of these, then run the test again:
+  - one row of a kind: an identity, for a part of the rows with `where:`
+    (`identity :one_open, [:tool_id], where: expr(is_nil(returned_at))` and `identity_wheres_to_sql` in
+    `postgres`), and its migration
+  - a record goes to another state: `change filter(expr(status == :free))` in the update
+  - a number of rows, a sum: `Ash.get!(Tool, id, lock: :for_update, authorize?: false)` in a
+    `before_action`, and count after it, in the same one
+- The calls go to a second database, `<database of the tests>_at_once`, made by the migrations of the
+  repo at the first run. The role of the tests has to be a superuser. The test may be `async: true`.
+- **The actions are really carried out**, up to 50 times each: stub the letters and the payments that an
+  action makes itself, or `except: [:pay]`. Jobs of Oban and notifications are not sent.
+- Look once at what it returns. `untested` has the acts that nobody got through, with their answer: give
+  the screen a record, or `values:`. `in_turn: 8` of what should happen once is a rule that the action
+  does not have: add it.
+- It does not see two calls that differ (one tool to two people), nor a change lost by an act that
+  answers ok every time.

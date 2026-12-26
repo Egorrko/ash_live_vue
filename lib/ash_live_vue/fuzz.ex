@@ -75,8 +75,9 @@ defmodule AshLiveVue.Fuzz do
   ## What it does not see
 
   Rights and meaning: an act that let a stranger in, or did the wrong thing, is a success here. The
-  rights are for `AshLiveVue.Rights`, the meaning for tests by hand (`AshLiveVue.Test`). Nor does it see the browser, a `handle_event` of the screen's own,
-  a file being uploaded, two people at once, or an act cancelled while it runs.
+  rights are for `AshLiveVue.Rights`, the meaning for tests by hand (`AshLiveVue.Test`). Nor does it
+  see the browser, a `handle_event` of the screen's own, a file being uploaded, two people at once
+  (`AshLiveVue.AtOnce` does), or an act cancelled while it runs.
   """
   import Phoenix.LiveViewTest, only: [render_async: 2, render_hook: 3]
 
@@ -112,8 +113,9 @@ defmodule AshLiveVue.Fuzz do
     end)
   end
 
+  @doc false
   # what this changes in the process of the test is put back: its random numbers and its flag
-  defp apart(fun) do
+  def apart(fun) do
     trap = Process.flag(:trap_exit, true)
     random = :rand.export_seed()
     log = Log.start()
@@ -138,9 +140,10 @@ defmodule AshLiveVue.Fuzz do
     end
   end
 
-  defp sandboxed!(nil), do: nil
+  @doc false
+  def sandboxed!(nil), do: nil
 
-  defp sandboxed!(repo) do
+  def sandboxed!(repo) do
     if repo.config()[:pool] != SQL.Sandbox do
       raise ArgumentError,
             "#{inspect(repo)} is not in the sandbox of Ecto, what the acts do would stay in it: " <>
@@ -183,9 +186,10 @@ defmodule AshLiveVue.Fuzz do
     end)
   end
 
-  defp put_back(nil, fun), do: fun.()
+  @doc false
+  def put_back(nil, fun), do: fun.()
 
-  defp put_back(repo, fun) do
+  def put_back(repo, fun) do
     sql(repo, "SAVEPOINT")
     result = fun.()
 
@@ -202,7 +206,8 @@ defmodule AshLiveVue.Fuzz do
   defp sql(repo, text),
     do: SQL.query!(repo, "#{text} #{@savepoint}", [], sandbox_subtransaction: false)
 
-  defp open!(fuzz) do
+  @doc false
+  def open!(fuzz) do
     view =
       case fuzz.open.() do
         {:ok, view, _html} -> view
@@ -218,8 +223,9 @@ defmodule AshLiveVue.Fuzz do
     view
   end
 
+  @doc false
   # first the link of the proxy to the test, then the screen, before its changes are put back
-  defp close(%{pid: pid, proxy: {ref, _topic, proxy}}) do
+  def close(%{pid: pid, proxy: {ref, _topic, proxy}}) do
     unlink(proxy)
     stop(pid)
     stop(proxy)
