@@ -125,6 +125,16 @@ defmodule AshLiveVue.AtOnceTest do
     assert heard() == []
   end
 
+  test "a record of a parent that is emptied before it", ctx do
+    %{rows: [[box]]} =
+      Repo.query!("INSERT INTO tools_boxes (name) VALUES ('red') RETURNING id")
+
+    Repo.query!("UPDATE tools_tools SET box_id = $1", [box])
+
+    assert %{calls: %{take_if_free: %{in_turn: 1, at_once: 1}}} =
+             check(ctx, Strict, except: [:create, :delete])
+  end
+
   test "what the database keeps, and what may be repeated, is no failure", ctx do
     found = check(ctx, Strict)
     one = %{in_turn: 1, at_once: 1}

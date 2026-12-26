@@ -30,7 +30,7 @@ defmodule AshLiveVue.AtOnce.Copy do
       copy = read(copy)
       SQL.query!(copy.pid, "TRUNCATE #{Enum.map_join(copy.tables, ", ", &elem(&1, 0))}", [])
       result = fun.(copy)
-      SQL.query!(copy.pid, copy.empty, [])
+      on(copy, fn -> {:ok, _} = repo.transaction(fn -> empty(copy) end) end)
       result
     after
       Supervisor.stop(copy.pid)
@@ -53,9 +53,7 @@ defmodule AshLiveVue.AtOnce.Copy do
     on(copy, fn ->
       {:ok, _} =
         copy.repo.transaction(fn ->
-          # the rows are right as they are: no trigger, no order of the foreign keys
-          SQL.query!(copy.pid, "SET LOCAL session_replication_role = replica", [])
-          SQL.query!(copy.pid, copy.empty, [])
+          empty(copy)
 
           for {table, columns, [_ | _] = rows} <- copy.tables do
             names = Enum.join(columns, ", ")
@@ -70,6 +68,13 @@ defmodule AshLiveVue.AtOnce.Copy do
           end
         end)
     end)
+  end
+
+  # in a transaction. The rows are right as they are: no trigger, no order of the foreign keys, neither
+  # here nor for what the transaction puts in after it
+  defp empty(copy) do
+    SQL.query!(copy.pid, "SET LOCAL session_replication_role = replica", [])
+    SQL.query!(copy.pid, copy.empty, [])
   end
 
   ## the database

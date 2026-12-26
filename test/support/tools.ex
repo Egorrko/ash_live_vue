@@ -49,6 +49,21 @@ defmodule Tools.Migration do
   end
 end
 
+defmodule Tools.Boxes do
+  @moduledoc "A parent whose name comes before that of its child, with no cascade: `places` and `users`."
+  use Ecto.Migration
+
+  def up do
+    create table(:tools_boxes) do
+      add :name, :text, null: false
+    end
+
+    alter table(:tools_tools) do
+      add :box_id, references(:tools_boxes)
+    end
+  end
+end
+
 defmodule Tools.Told do
   @moduledoc "Tells the test of each notification, as one that sends a letter would."
   use Ash.Notifier

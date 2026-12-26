@@ -91,7 +91,13 @@ defmodule Demo do
   use Ash.Domain
 
   def migrations,
-    do: [{1, Demo.Migration}, {2, Cases.Migration}, {3, Tools.Migration}, {4, Lists.Migration}]
+    do: [
+      {1, Demo.Migration},
+      {2, Cases.Migration},
+      {3, Tools.Migration},
+      {4, Lists.Migration},
+      {5, Tools.Boxes}
+    ]
 
   resources do
     resource Demo.Person

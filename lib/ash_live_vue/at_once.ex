@@ -43,8 +43,9 @@ defmodule AshLiveVue.AtOnce do
 
   ## What to do about a failure
 
-  A check in a validation, a policy or a `before_action` cannot help, however it is written: let the
-  database decide.
+  A check of what was read before cannot help, in a validation, a policy or a `before_action`: let the
+  database decide. (A validation that Ash writes into the `UPDATE` itself, as `attribute_equals` of an
+  atomic action, is decided by the database too.)
 
     * one row of a kind (a tool is given to one at a time): an identity, with `where:` for a part of
       the rows, so a unique index:
@@ -282,7 +283,7 @@ defmodule AshLiveVue.AtOnce do
 
     #{Enum.map_join(races, "\n", &race/1)}
     The action looks whether it may and writes later: at once all look before the first has written. \
-    A validation cannot prevent it, let the database decide:
+    A check of what was read before cannot prevent it, let the database decide:
 
       * one row of a kind: an identity (`where:` for a part of the rows), so a unique index
       * a record goes to another state: the condition in the update, `change filter(expr(status == :free))`

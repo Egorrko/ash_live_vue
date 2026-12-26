@@ -391,7 +391,7 @@ It makes the same call of each act eight times one after another, then eight tim
 when more get through at once. The tests above call one at a time and never see this. One such test for
 each screen where something may be done only once, or only so many times.
 
-- A failure is a real hole, and a validation cannot close it: it looks before the others have written.
+- A failure is a real hole, and a check of a record read before cannot close it: it looks before the others have written.
   Do one of these, then run the test again:
   - one row of a kind: an identity, for a part of the rows with `where:`
     (`identity :one_open, [:tool_id], where: expr(is_nil(returned_at))` and `identity_wheres_to_sql` in
