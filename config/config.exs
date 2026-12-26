@@ -5,6 +5,8 @@ if config_env() == :test do
   config :logger, level: :warning
   config :ash_live_vue, ash_domains: [Demo], ecto_repos: [Demo.Repo]
   config :ash_live_vue, pubsub: Demo.PubSub, repo: Demo.Repo
+  # what a page was given after its first render, for AshLiveVue.Rights
+  config :live_vue, track_client_props: true
 
   config :ash_live_vue, Demo.Repo,
     url:

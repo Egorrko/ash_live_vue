@@ -6,7 +6,10 @@ _ = Demo.Repo.__adapter__().storage_up(Demo.Repo.config())
     strategy: :one_for_one
   )
 
-Ecto.Migrator.run(Demo.Repo, [{1, Demo.Migration}, {2, Cases.Migration}], :up,
+Ecto.Migrator.run(
+  Demo.Repo,
+  [{1, Demo.Migration}, {2, Cases.Migration}, {3, Lists.Migration}],
+  :up,
   all: true,
   log: false
 )

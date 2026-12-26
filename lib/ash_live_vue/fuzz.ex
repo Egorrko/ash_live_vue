@@ -74,8 +74,8 @@ defmodule AshLiveVue.Fuzz do
 
   ## What it does not see
 
-  Rights and meaning: an act that let a stranger in, or did the wrong thing, is a success here. Test
-  these by hand (`AshLiveVue.Test`). Nor does it see the browser, a `handle_event` of the screen's own,
+  Rights and meaning: an act that let a stranger in, or did the wrong thing, is a success here. The
+  rights are for `AshLiveVue.Rights`, the meaning for tests by hand (`AshLiveVue.Test`). Nor does it see the browser, a `handle_event` of the screen's own,
   a file being uploaded, two people at once, or an act cancelled while it runs.
   """
   import Phoenix.LiveViewTest, only: [render_async: 2, render_hook: 3]

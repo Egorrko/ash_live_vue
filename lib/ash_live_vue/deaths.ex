@@ -1,6 +1,6 @@
 defmodule AshLiveVue.Deaths do
   @moduledoc false
-  # What a screen opened by a test died of. It may be dead before the test gets to watch it, and then
+  # What a screen opened by a test died of, and the parameters of its address. It may be dead before the test gets to watch it, and then
   # only "no process" is left of the reason: so a process of its own watches it from its mount on.
   use GenServer
 
@@ -27,9 +27,13 @@ defmodule AshLiveVue.Deaths do
     :exit, _ -> :error
   end
 
+  @doc "The parameters the screen was opened with, `:not_mounted_at_router` without an address."
+  def params(deaths, pid), do: GenServer.call(deaths, {:params, pid}, @wait)
+
   # in the process of the screen, which goes on when it is watched
-  def mounted(_event, _numbers, %{socket: %{transport_pid: page}}, deaths) when is_pid(page) do
-    GenServer.call(deaths, :watch, @wait)
+  def mounted(_event, _numbers, %{socket: %{transport_pid: page}} = meta, deaths)
+      when is_pid(page) do
+    GenServer.call(deaths, {:watch, meta.params}, @wait)
   catch
     # the test is over
     :exit, _ -> :ok
@@ -39,14 +43,16 @@ defmodule AshLiveVue.Deaths do
 
   @impl true
   def init(test) do
-    {:ok, %{test: Process.monitor(test), died: %{}, asked: %{}}}
+    {:ok, %{test: Process.monitor(test), died: %{}, asked: %{}, params: %{}}}
   end
 
   @impl true
-  def handle_call(:watch, {pid, _tag}, state) do
+  def handle_call({:watch, params}, {pid, _tag}, state) do
     Process.monitor(pid)
-    {:reply, :ok, state}
+    {:reply, :ok, put_in(state.params[pid], params)}
   end
+
+  def handle_call({:params, pid}, _from, state), do: {:reply, state.params[pid], state}
 
   def handle_call({:of, pid}, from, state) do
     case state.died do

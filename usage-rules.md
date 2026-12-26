@@ -297,29 +297,61 @@ may and once for one who may not; the rules of the action itself are tested on t
 
 ### A table of the rights
 
-`AshLiveVue.Rights.check!/2` calls every act of the screens you name as each kind of person, takes it
-back, and compares the answers with a committed file:
+`AshLiveVue.Rights` opens each named screen as each kind of person and writes down what reached the page
+and which acts went through. Every application with a login has this test; a new screen goes into it:
+
+```elixir
+test "who sees and does what", ctx do
+  AshLiveVue.Rights.check!("test/rights.txt",
+    people: [owner: ctx.owner, member: ctx.member, stranger: ctx.stranger, nobody: nil],
+    # of each resource one that is theirs and one of somebody else, with titles that differ
+    records: [home: ctx.home, theirs: ctx.strangers_list, milk: ctx.milk, secret: ctx.strangers_item],
+    open: fn _screen, person, path -> live(log_in(person), path) end,
+    paths: %{MyAppWeb.ListLive => ~p"/lists/#{ctx.home}"},
+    acts: %{
+      MyAppWeb.ListLive => [
+        rename_list: %{id: ctx.home.id, title: "x"},
+        delete_item: %{id: ctx.milk.id}
+      ]
+    }
+  )
+end
+
+test "every screen is in a table of rights", do: AshLiveVue.Rights.every_screen!()
+```
+
+`log_in` gives a conn, also for `nil`. `config/test.exs` needs
+`config :live_vue, track_client_props: true`. The file, in part:
 
 ```
 MyAppWeb.ListLive
 owner    member   stranger  nobody
+yes      yes      no page   no page  open /lists/home
+no page  no page  yes       no page  open /lists/theirs
+sees     sees     no page   no page  items, milk  {id, title}
+-        -        no page   no page  secret  not on the page
 yes      no       unseen    no page  rename_list  List.rename(id, title)
-yes      yes      unseen    no page  delete_item, open  Item.destroy(id)
-no       no       unseen    no page  delete_item, bought  Item.destroy(id)
+unseen   unseen   yes       no page  rename_list, id: theirs  List.rename(id, title)
 ```
 
-- Take it for a screen with several kinds of people whose rights differ, where access opened by
-  accident is costly. For a screen where everybody may do the same, or with one or two acts, the
-  ordinary test above is enough.
-- A new act of such a screen fails the test until it has an example. Give one that the person who may
-  gets through; where the state of a record decides, several with names:
+- `RIGHTS=update mix test <file>` writes the file. Before the commit read every `yes` and every `sees`
+  and ask: may this person? Each one that the task did not ask for is a hole: fix the policy, the
+  loader or the `mount`, then write the file again. Name the changed lines in your report.
+- `sees` of somebody else's record: the policy is open, the read has no `actor:`, or the loader lacks its
+  filter. A field in `{...}` that the page does not show (`email`, `hashed_password`): take it out of the
+  map of the loader.
+- `yes` in `open /lists/theirs` or in `rename_list, id: theirs` under one who has no right to it: the page or
+  the act takes any id. The library tries these by itself from `records:`.
+- A new act fails the test until it has an example that somebody gets through; a screen without acts is
+  `MyAppWeb.HomeLive => []`. Where the state of a record decides, several with names:
   `delete_item: [open: %{id: ...}, bought: %{id: ...}]`.
-- `RIGHTS=update mix test <file>` writes the file. Only after you have read the diff in the failure and
-  each changed line is what the task asked for: a `yes` that nobody asked for is a hole in a policy, fix
-  the policy. Name the changed lines in your report.
-- It does not see: screens that are not named, what a page shows (the rights to read), values of an
-  input without an example, rules that are validations. `nothing`, `gone` and `no page` say nothing of
-  the policy.
+- `every_screen!` is red for a screen in no table and says what to write. An exception is for a screen
+  that shows and does the same for everybody, with the reason:
+  `every_screen!(except: [{MyAppWeb.AboutLive, "a text, no data"}])`.
+- An older table without `records:` stays valid. Add them, and the new lines are to be read once.
+- It does not see: text written in HEEx instead of a prop, slots, answers of acts, what a `state` (a
+  filter, the next page of rows) brings, values of an input without an example, rules that are
+  validations. Test these by hand.
 
 ### Everything at once
 

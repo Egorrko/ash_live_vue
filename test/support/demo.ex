@@ -110,6 +110,7 @@ defmodule Demo.Endpoint do
   use Phoenix.Endpoint, otp_app: :ash_live_vue
 
   socket "/live", Phoenix.LiveView.Socket
+  plug Lists.Router
 end
 
 defmodule Demo.Load do

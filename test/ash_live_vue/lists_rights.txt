@@ -1,0 +1,42 @@
+# Who sees what and may call which act (AshLiveVue.Rights), written by a test
+# sees: it was in the props of the page, with the {fields}; unnamed: a record the test has no name for
+# A name in an address, or after "id: ", is a record of the test whose id the person has sent
+
+Lists.ListLive
+owner    member   stranger  nobody
+yes      yes      no page   no page  open /lists/home
+no page  no page  yes       no page  open /lists/theirs
+no page  no page  sees      no page  items, secret  {id, title}  at /lists/theirs
+no page  no page  sees      no page  list, theirs  {id, owner.email, title}  at /lists/theirs
+sees     sees     no page   no page  items, milk  {id, title}
+sees     sees     no page   no page  list, home  {id, owner.email, title}
+-        -        no page   no page  theirs  not on the page
+-        -        no page   no page  secret  not on the page
+yes      no       unseen    no page  rename_list  List.rename(id, title)
+unseen   unseen   yes       no page  rename_list, id: theirs  List.rename(id, title)
+yes      yes      no        no page  add_item  Item.add(title, list_id)
+no       no       yes       no page  add_item, listId: theirs  Item.add(title, list_id)
+yes      yes      unseen    no page  delete_item  Item.destroy(id)
+unseen   unseen   yes       no page  delete_item, id: secret  Item.destroy(id)
+
+Lists.ListsLive
+owner    member   stranger  nobody
+yes      yes      yes       no page  open /lists
+sees     -        -         no page  mine, home  {id, title}
+-        -        sees      no page  mine, theirs  {id, title}
+-        sees     -         no page  shared, home  {id, title}
+-        -        -         no page  milk  not on the page
+-        -        -         no page  secret  not on the page
+
+Lists.LogLive
+owner    member   stranger  nobody
+yes      yes      yes       no page  open /log
+sees     sees     sees      no page  count
+sees     sees     -         no page  log, milk  {id, title}
+-        -        sees      no page  log, secret  {id, title}
+sees     sees     -         no page  page, milk  {id, title}
+-        -        sees      no page  page, secret  {id, title}
+-        -        -         no page  home  not on the page
+-        -        -         no page  theirs  not on the page
+yes      yes      unseen    no page  delete_item  Item.destroy(id)
+unseen   unseen   yes       no page  delete_item, id: secret  Item.destroy(id)

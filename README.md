@@ -62,8 +62,9 @@ error: act :several hides :usre_id, the action takes no such input
 
 With [live_vue_contract](https://github.com/Egorrko/live_vue_contract) beside it, tests and
 development also compare what an act answers with the type the page was promised
-(`AshLiveVue.Contract`). `AshLiveVue.Rights` keeps who may call which act as a table in a committed
-file: access opened by accident is a changed line of the diff.
+(`AshLiveVue.Contract`). `AshLiveVue.Rights` keeps who sees which records, with which fields, and who may
+call which act as a table in a committed file: access opened by accident is a changed line of the diff.
+It also tries the ids of other people's records, and `every_screen!/1` names the screens in no table.
 
 The options are in the docs of `AshLiveVue`. An event of the screen's own is still possible with
 `handle_event`.

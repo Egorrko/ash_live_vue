@@ -133,7 +133,7 @@ defmodule AshLiveVue do
   made it an act gets a refusal.
   A kind of declaration of the application's own: `AshLiveVue.Kind`.
   What the page is promised against what it gets, in tests: `AshLiveVue.Contract`.
-  Who may call which act, as a table in a committed file: `AshLiveVue.Rights`.
+  Who sees what and may call which act, as a table in a committed file: `AshLiveVue.Rights`.
   A test that presses everything on the screen: `AshLiveVue.Fuzz`.
 
   ## mistakes
