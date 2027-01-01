@@ -438,7 +438,7 @@ the first is lost" is a real loss.
 - An action that reads a document, changes a part and writes it whole: `change get_and_lock_for_update()`
   before the change, or a condition on the revision that was read.
 - The last one is to win (a status that anybody sets): `last_wins: [set_status: "the last word is right"]`.
-  Never write such a reason to get a test green: who loses what they wrote, and do they see it?
+  It stands for every input of the act. Never write such a reason to get a test green: who loses what they wrote, and do they see it?
 - It does not see one act against another (the title by one, the text of the same document by the other),
   nor an input that is true or false.
 

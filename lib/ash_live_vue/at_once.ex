@@ -33,14 +33,14 @@ defmodule AshLiveVue.AtOnce do
 
   An act that a page gives to `useEdit` sends what each field was, and the second is refused: those
   fields are left out here. They are found by the text `useEdit(act.rename` in the files of `:pages`, or
-  `act.rename(..., { was: ... })`.
+  `act.rename(..., { was: ... })`; a file that takes only another screen from `screens/` is not asked.
   An input that is true or false is a switch, and is left out too.
 
   Where the last one is to win (a status that anybody sets), say so and why:
 
       AshLiveVue.AtOnce.check!(open, last_wins: [set_status: "the last word is the right one"])
 
-  This holds for one input with two values. Two different inputs, one of which is lost, are never
+  It stands for every input of the act, so look at all of them before you write it. It holds for one input with two values. Two different inputs, one of which is lost, are never
   meant so.
 
   > #### The actions are really carried out {: .warning}
@@ -110,10 +110,14 @@ defmodule AshLiveVue.AtOnce do
   is given back, and again) is no race, but a rule that the action does not have. `edits`: the inputs
   of which two values were tried at once (`"title + text"`: the one in one call, the other in the other).
 
+  Two numbers of which the larger is kept (the highest bid) look like a lost edit and are none: `:last_wins`.
+
   ## What it does not see
 
     * an act against another act: a title by the one, the text of the same document by the other
     * a lost edit of which a table of versions keeps a copy in the same row as the other
+    * a lost edit in a column that is another at every call (a random text in a document, an encrypted one),
+      and in rows that an act deletes
     * two that add the same to a number they have read: only different amounts tell
     * a page that calls an act past its `useEdit`
     * a rule that is kept nowhere: twice in turn is as good as twice at once
@@ -122,7 +126,7 @@ defmodule AshLiveVue.AtOnce do
 
   Up to three inputs of each act are tried, made in the same way every time.
   """
-  alias AshLiveVue.{Act, Checked, Fuzz, Mistake, Notifier, Was}
+  alias AshLiveVue.{Act, Checked, Fuzz, Gen, Mistake, Notifier, Was}
   alias AshLiveVue.AtOnce.{Copy, Edits, Gate}
   alias AshLiveVue.Fuzz.{Records, Step}
 
@@ -202,7 +206,7 @@ defmodule AshLiveVue.AtOnce do
               seen: seen,
               ids: ids,
               before: Edits.rows(copy, ids),
-              guarded: Edits.guarded(names, opts.pages || pages())
+              guarded: Edits.guarded(names, opts.pages || pages(), file(view.module))
             })
 
           for act <- acts do
@@ -229,6 +233,8 @@ defmodule AshLiveVue.AtOnce do
         do: raise(ArgumentError, "last_wins: gives no reason for #{inspect(name)}")
     end
   end
+
+  defp file(screen), do: screen |> Gen.screen_name() |> Gen.dashed()
 
   # the folder with all that the pages are made of, `assets` of `assets/lib/screens`
   defp pages do
@@ -298,7 +304,13 @@ defmodule AshLiveVue.AtOnce do
       optional = for {key, false} <- keys(act, all), do: key
 
       one = if all.last_wins[act.name], do: [], else: for({key, _} <- keys(act, all), do: [key])
-      two = for {key, other} <- Enum.zip(optional, Enum.drop(optional, 1)), do: [key, other]
+
+      # a document written whole shows itself by one input already, unless the last one may win there
+      two =
+        for {key, i} <- Enum.with_index(optional),
+            {other, j} <- Enum.with_index(optional),
+            j == i + 1 or (j > i and is_map_key(all.last_wins, act.name)),
+            do: [key, other]
 
       found = for keys <- one ++ two, found = pair(act, base, keys, all), do: {keys, found}
       tried = for {keys, _} <- found, do: Enum.join(keys, " + ")

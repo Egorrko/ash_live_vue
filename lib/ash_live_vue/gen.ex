@@ -303,5 +303,6 @@ defmodule AshLiveVue.Gen do
   defp of_value(v) when is_map(v), do: "Record<string, unknown>"
   defp of_value(_v), do: "unknown"
 
-  defp dashed(name), do: name |> Macro.underscore() |> String.replace(["_", "/"], "-")
+  @doc false
+  def dashed(name), do: name |> Macro.underscore() |> String.replace(["_", "/"], "-")
 end

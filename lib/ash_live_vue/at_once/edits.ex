@@ -108,15 +108,33 @@ defmodule AshLiveVue.AtOnce.Edits do
   defp who(_was, _first, _second, _now), do: nil
 
   @doc """
-  The acts among `names` that a page of the application calls with what each field was: by `useEdit`, or
-  by a `was:` of its own in the call.
+  The acts among `names` that the pages of this screen call with what each field was: by `useEdit`, or by
+  a `was:` of its own in the call. `file` is that of the screen, `tools-live`: a page that takes only
+  another screen from its file is not asked.
   """
-  def guarded(names, folder) do
-    text = folder |> files() |> Enum.map_join("\n", &File.read!/1)
+  def guarded(names, folder, file) do
+    text =
+      for path <- files(folder),
+          text = File.read!(path),
+          of?(text, file),
+          into: "",
+          do: text <> "\n"
 
     for name <- names,
-        text =~ ~r/\buseEdit\(\s*[\w.]*\b#{name}\b|\b#{name}\([^;]{0,300}?\bwas:/,
+        text =~ ~r/\buseEdit\(\s*[\w.]*\b#{name}\b/ or was?(text, name),
         do: name
+  end
+
+  defp of?(text, file) do
+    screens = Regex.scan(~r{/([\w-]+-live)["']}, text, capture: :all_but_first)
+    screens == [] or [file] in screens
+  end
+
+  # inside the brackets of this call, not in the next one
+  defp was?(text, name) do
+    ~r/\b#{name}(\((?:[^()]++|(?1))*+\))/
+    |> Regex.scan(text, capture: :all_but_first)
+    |> Enum.any?(fn [call] -> call =~ ~r/\bwas:/ end)
   end
 
   defp files(folder) do

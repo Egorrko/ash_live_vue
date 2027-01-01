@@ -267,8 +267,15 @@ defmodule AshLiveVue.AtOnceTest do
 
       assert check(ctx, Edited, only).edits == %{}
 
-      File.write!(Path.join(pages, "vue/Tools.vue"), "useEdit(act.rename_same, () => tool)")
-      assert fault(ctx, Edited, only) =~ "act :rename (Tool.rename)"
+      for other <- [
+            "useEdit(act.rename_same, () => tool)",
+            # the `was:` of the next call, and the same act of another screen
+            "act.rename({ id, name })\nact.edit({ id }, { was: { name } })",
+            ~s|import { teamsLive } from "@/lib/screens/teams-live"\nuseEdit(act.rename, () => team)|
+          ] do
+        File.write!(Path.join(pages, "vue/Tools.vue"), other)
+        assert fault(ctx, Edited, only) =~ "act :rename (Tool.rename)"
+      end
     end
 
     test "a reason is given, for an act that there is", ctx do
