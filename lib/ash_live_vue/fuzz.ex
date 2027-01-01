@@ -81,7 +81,7 @@ defmodule AshLiveVue.Fuzz do
   """
   import Phoenix.LiveViewTest, only: [render_async: 2, render_hook: 3]
 
-  alias AshLiveVue.Act
+  alias AshLiveVue.{Act, Checked}
   alias AshLiveVue.Fuzz.{Log, Step}
   alias Ecto.Adapters.SQL
 
@@ -182,6 +182,8 @@ defmodule AshLiveVue.Fuzz do
         end)
 
       close(view)
+      # a fault anywhere makes the test red, and then nobody asks
+      if match?({_steps, nil}, result), do: Checked.mark(:fuzz, view.module)
       result
     end)
   end
@@ -218,9 +220,21 @@ defmodule AshLiveVue.Fuzz do
     if not function_exported?(view.module, :__ash_screen__, 0),
       do: raise(ArgumentError, "#{inspect(view.module)} is not a screen of AshLiveVue")
 
-    # a screen may read its data in a task
-    render_async(view, fuzz.timeout)
+    settled(view, fuzz.timeout)
     view
+  end
+
+  @doc false
+  # A screen may read its data in a task, and a task that is done may start others: the `:async` data
+  # after the one that loads the screen. A page that never rests (a clock) is taken as it is after a few.
+  def settled(view, timeout, before \\ nil, left \\ 10) do
+    case render_async(view, timeout) do
+      html when is_binary(html) and html != before and left > 0 ->
+        settled(view, timeout, html, left - 1)
+
+      settled_or_left ->
+        settled_or_left
+    end
   end
 
   @doc false
@@ -294,8 +308,9 @@ defmodule AshLiveVue.Fuzz do
 
   defp logged(view), do: if(text = Log.of(view.pid), do: {:logged, text})
 
+  @doc false
   # the answer as the page reads it
-  defp press(view, step, fuzz) do
+  def press(view, step, fuzz) do
     payload = step.payload |> Jason.encode!() |> Jason.decode!()
 
     pressed =

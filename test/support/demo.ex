@@ -96,7 +96,8 @@ defmodule Demo do
       {2, Cases.Migration},
       {3, Tools.Migration},
       {4, Lists.Migration},
-      {5, Tools.Boxes}
+      {5, Tools.Boxes},
+      {6, Tools.Pages}
     ]
 
   resources do

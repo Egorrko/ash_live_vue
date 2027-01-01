@@ -64,6 +64,19 @@ defmodule Tools.Boxes do
   end
 end
 
+defmodule Tools.Pages do
+  @moduledoc "What is written about a tool: one document, changed by parts."
+  use Ecto.Migration
+
+  def up do
+    alter table(:tools_tools) do
+      add :page, :map, null: false, default: %{}
+      add :version, :integer, null: false, default: 0
+      add :place, :text
+    end
+  end
+end
+
 defmodule Tools.Told do
   @moduledoc "Tells the test of each notification, as one that sends a letter would."
   use Ash.Notifier
@@ -123,6 +136,40 @@ defmodule Tools.Tool do
       change set_attribute(:status, :taken)
     end
 
+    update :rename do
+      accept [:name]
+    end
+
+    # both fields are columns: an UPDATE writes the one that was sent
+    update :edit do
+      accept [:name, :place]
+    end
+
+    update :rename_same do
+      accept [:name]
+      argument :version, :integer, allow_nil?: false
+      change filter(expr(version == ^arg(:version)))
+      change atomic_update(:version, expr(version + 1))
+    end
+
+    # the document as it was read, with one part changed
+    update :write do
+      accept []
+      require_atomic? false
+      argument :title, :string
+      argument :text, :string
+      change before_action(&__MODULE__.write/2)
+    end
+
+    update :write_locked do
+      accept []
+      require_atomic? false
+      argument :title, :string
+      argument :text, :string
+      change get_and_lock_for_update()
+      change before_action(&__MODULE__.write/2)
+    end
+
     update :give_back do
       accept []
       change set_attribute(:status, :free)
@@ -156,6 +203,16 @@ defmodule Tools.Tool do
       allow_nil?: false,
       default: :free,
       constraints: [one_of: [:free, :taken]]
+
+    attribute :place, :string, public?: true
+    attribute :page, :map, default: %{}
+    attribute :version, :integer, default: 0
+  end
+
+  def write(changeset, _context) do
+    parts = for {key, value} <- changeset.arguments, into: %{}, do: {to_string(key), value}
+    page = Map.merge(changeset.data.page, parts)
+    Ash.Changeset.force_change_attribute(changeset, :page, page)
   end
 end
 

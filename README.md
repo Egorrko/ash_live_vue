@@ -65,6 +65,10 @@ development also compare what an act answers with the type the page was promised
 (`AshLiveVue.Contract`). `AshLiveVue.Rights` keeps who sees which records, with which fields, and who may
 call which act as a table in a committed file: access opened by accident is a changed line of the diff.
 It also tries the ids of other people's records, and `every_screen!/1` names the screens in no table.
+`AshLiveVue.Rights.taken_away!/1` takes a right away while the page is open: nothing may go on there.
+`AshLiveVue.AtOnce` finds what eight people at once carry out twice, and of two different edits at once the
+one that is lost without a word; `AshLiveVue.Fuzz` presses everything at random. `mix ash_live_vue.checked`
+names the screens that no test has put through these.
 
 The options are in the docs of `AshLiveVue`. An event of the screen's own is still possible with
 `handle_event`.

@@ -88,7 +88,7 @@ const form = useNew(act.create_task, () => ({ title: "" }))
   `handle_params` is told with `AshLiveVue.refresh(socket, [:filter])`.
 - `on:` names every resource the loader reads, and every one that a policy of these looks into: with
   `exists(Member, ...)` or `relates_to_actor_via` in the policy of a card, `on: [Card, Member]`, or a
-  person who is taken out of the board keeps seeing its cards. No check says that it is missing.
+  person who is taken out of the board keeps seeing its cards. `AshLiveVue.Rights.taken_away!` finds it.
 - For the records of one owner: `on: [{Task, owner_id: & &1.current_user.id}]`. Only the own id and the
   ids of `belongs_to` go there; any other field is a mistake at `mix compile`: name the resource alone.
 - The loader passes the actor. It returns the value, `{:ok, value}` or `{:error, error}`; do not turn a
@@ -353,6 +353,28 @@ unseen   unseen   yes       no page  rename_list, id: theirs  List.rename(id, ti
   filter, the next page of rows) brings, values of an input without an example, rules that are
   validations. Test these by hand.
 
+### A right taken away from an open page
+
+```elixir
+test "who is taken off the list is out at once", ctx do
+  AshLiveVue.Rights.taken_away!(
+    open: fn _screen -> live(log_in(ctx.member), ~p"/lists/#{ctx.home}") end,
+    take: fn -> Lists.remove_member!(ctx.membership, actor: ctx.owner) end,
+    records: [home: ctx.home, milk: ctx.milk],
+    acts: %{MyAppWeb.ListLive => [rename_list: %{id: ctx.home.id, title: "x"}, delete_item: %{id: ctx.milk.id}]}
+  )
+end
+```
+
+It opens the page as the person who has the right, calls `take`, then every act through the open page: each
+has to be refused. What the page still has of `records:`, and one opened anew does not, is red too. One
+such test for each way a right is given and taken: a membership, a role, a ban.
+
+- "the actor is the person as they were at the mount": `actor: &fresh_user/1` of the act, the same in the loader.
+- "stays on the open page until something else makes it read again": name in `on:` the resource that gives the right.
+- `take` is the action of the application, not SQL: the screens hear of that one.
+- An act that may go on: `still: %{MyAppWeb.ListLive => [leave_list: "anybody may leave"]}`.
+
 ### Everything at once
 
 ```elixir
@@ -406,5 +428,24 @@ each screen where something may be done only once, or only so many times.
 - Look once at what it returns. `untested` has the acts that nobody got through, with their answer: give
   the screen a record, or `values:`. `in_turn: 8` of what should happen once is a rule that the action
   does not have: add it.
-- It does not see two calls that differ (one tool to two people), nor a change lost by an act that
-  answers ok every time.
+
+Then it makes two calls at once that differ in one input (two titles of one record), and two with one
+input each (a title, a text). Either one is refused, or both are kept: "both are told it is saved, and
+the first is lost" is a real loss.
+
+- A form that edits a record: `useEdit` in the page. The test finds `useEdit(act.rename` in the Vue files,
+  or a call with `was:`, and leaves those fields out.
+- An action that reads a document, changes a part and writes it whole: `change get_and_lock_for_update()`
+  before the change, or a condition on the revision that was read.
+- The last one is to win (a status that anybody sets): `last_wins: [set_status: "the last word is right"]`.
+  Never write such a reason to get a test green: who loses what they wrote, and do they see it?
+- It does not see one act against another (the title by one, the text of the same document by the other),
+  nor an input that is true or false.
+
+### No screen without them
+
+Each check that passes leaves a mark. After all tests `MIX_ENV=test mix ash_live_vue.checked` names the
+screens that no test has put through `Rights.check!`, `AtOnce.check!` (one with acts) and `Fuzz.check!`
+(one with acts, states or parts). Empty `_build/ash_live_vue_checked` before the run. An exception, with
+its reason, in `config/test.exs`:
+`config :ash_live_vue, unchecked: [{MyAppWeb.AboutLive, [:rights], "a text, the same for everybody"}]`.

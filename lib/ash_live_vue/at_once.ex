@@ -18,6 +18,31 @@ defmodule AshLiveVue.AtOnce do
   An act that may be repeated (a comment is added) gets through eight times both ways, and that is
   no failure.
 
+  ## Two different edits
+
+  Then two calls at once that differ in one input: one record, two titles. Either one of them is
+  refused, or what both have written is there. Where both were told "saved" and one of the edits is
+  gone, the test fails:
+
+      act :rename (Tool.rename): both are told it is saved, and the first is lost in tools.name
+        %{"id" => "0197...", "name" => "drill"}
+        %{"id" => "0197...", "name" => "saw"}
+
+  The same for two inputs that may be left out, a call with the one and a call with the other: an act
+  that reads a document, changes a part and writes it whole loses one of them.
+
+  An act that a page gives to `useEdit` sends what each field was, and the second is refused: those
+  fields are left out here. They are found by the text `useEdit(act.rename` in the files of `:pages`, or
+  `act.rename(..., { was: ... })`.
+  An input that is true or false is a switch, and is left out too.
+
+  Where the last one is to win (a status that anybody sets), say so and why:
+
+      AshLiveVue.AtOnce.check!(open, last_wins: [set_status: "the last word is the right one"])
+
+  This holds for one input with two values. Two different inputs, one of which is lost, are never
+  meant so.
+
   > #### The actions are really carried out {: .warning}
   >
   > And up to 50 times each: a letter that an action sends itself, a call of another service. Stub
@@ -58,9 +83,14 @@ defmodule AshLiveVue.AtOnce do
     * a number of rows (five at most), a sum: lock the record they belong to before counting, in a
       `before_action`: `Ash.get!(Tool, id, lock: :for_update, authorize?: false)`
 
+  A lost edit: `useEdit` in the page; a condition on what was read, `change filter(expr(version == ^arg(:version)))`;
+  or `change get_and_lock_for_update()` before a part of a document is changed and written back whole.
+
   ## Options
 
     * `:except` - names of acts to leave alone
+    * `:last_wins` - act -> why the last of two edits may write over the first
+    * `:pages` - the folder of the Vue files, that of `ash_live_vue: [out: ...]` when not given
     * `:values` - what the types do not tell, as in `AshLiveVue.Fuzz`: `%{grant: %{person: ["ann"]}}`
     * `:times` (8) - how many calls. More than a limit that an action keeps, or it is not reached
     * `:migrations` - what `Ecto.Migrator.run/4` takes, when not the migrations of the repo
@@ -71,26 +101,29 @@ defmodule AshLiveVue.AtOnce do
 
       %{
         calls: %{grant: %{in_turn: 1, at_once: 1}, give_back: %{in_turn: 8, at_once: 8}},
+        edits: %{grant: ["person"]},
         untested: %{pay: "The card is refused"}
       }
 
   Look at it once when you write the test. `untested`: no call of it got through even alone, and what
   it answered; give the screen a record that it may be done to, or `:values`. `in_turn: 8` of what should happen once (a tool
-  is given back, and again) is no race, but a rule that the action does not have.
+  is given back, and again) is no race, but a rule that the action does not have. `edits`: the inputs
+  of which two values were tried at once (`"title + text"`: the one in one call, the other in the other).
 
   ## What it does not see
 
-    * two calls that differ: the same tool given to two people, if giving it to one twice is refused;
-      an act against another act
-    * an act that answers ok every time and loses a change: two add one to a number that they have read
+    * an act against another act: a title by the one, the text of the same document by the other
+    * a lost edit of which a table of versions keeps a copy in the same row as the other
+    * two that add the same to a number they have read: only different amounts tell
+    * a page that calls an act past its `useEdit`
     * a rule that is kept nowhere: twice in turn is as good as twice at once
     * what an action does in a process that it starts itself, in another repo, or outside a database
     * `then:`, and an act that takes a file
 
   Up to three inputs of each act are tried, made in the same way every time.
   """
-  alias AshLiveVue.{Act, Fuzz, Notifier}
-  alias AshLiveVue.AtOnce.{Copy, Gate}
+  alias AshLiveVue.{Act, Checked, Fuzz, Mistake, Notifier, Was}
+  alias AshLiveVue.AtOnce.{Copy, Edits, Gate}
   alias AshLiveVue.Fuzz.{Records, Step}
 
   @options [
@@ -99,7 +132,9 @@ defmodule AshLiveVue.AtOnce do
     times: 8,
     timeout: 10_000,
     repo: :config,
-    migrations: nil
+    migrations: nil,
+    last_wins: [],
+    pages: nil
   ]
 
   # inputs that got through alone, of so many tried
@@ -129,8 +164,13 @@ defmodule AshLiveVue.AtOnce do
       end)
 
     case found do
-      {:ok, acts} -> summary(acts)
-      {:raised, error, stack} -> reraise(error, stack)
+      {:ok, {screen, acts}} ->
+        told = summary(acts)
+        Checked.mark(:at_once, screen)
+        told
+
+      {:raised, error, stack} ->
+        reraise(error, stack)
     end
   end
 
@@ -140,23 +180,60 @@ defmodule AshLiveVue.AtOnce do
     seen = Records.seen(view.module, assigns)
     Fuzz.close(view)
 
+    names = view.module.__ash_screen__().acts
+    last_wins!(opts.last_wins, names, view.module)
+
     acts =
-      for name <- view.module.__ash_screen__().acts,
-          name not in opts.except,
-          do: view.module.__ash_act__(to_string(name))
+      for name <- names, name not in opts.except, do: view.module.__ash_act__(to_string(name))
 
     # one more than the calls: for the one who looks at the locks
-    Copy.with(repo, opts.times + 1, opts.migrations, fn copy ->
-      Copy.reset(copy)
-      gate = Gate.open()
+    tried =
+      Copy.with(repo, opts.times + 1, opts.migrations, fn copy ->
+        Copy.reset(copy)
+        gate = Gate.open()
 
-      try do
-        all = Map.merge(opts, %{copy: copy, assigns: assigns, seen: seen})
-        for act <- acts, do: {act, act(act, all)}
-      after
-        Gate.close(gate)
+        try do
+          ids = copy |> Copy.rows() |> Edits.ids()
+
+          all =
+            Map.merge(opts, %{
+              copy: copy,
+              assigns: assigns,
+              seen: seen,
+              ids: ids,
+              before: Edits.rows(copy, ids),
+              guarded: Edits.guarded(names, opts.pages || pages())
+            })
+
+          for act <- acts do
+            found = act(act, all)
+            {act, found, edits(act, found, all)}
+          end
+        after
+          Gate.close(gate)
+        end
+      end)
+
+    {view.module, tried}
+  end
+
+  defp last_wins!(given, names, screen) do
+    for {name, why} <- given do
+      if name not in names do
+        raise ArgumentError,
+              "last_wins: names #{inspect(name)}, which is no act of #{inspect(screen)}" <>
+                if(near = Mistake.near(name, names), do: ": #{near}", else: "")
       end
-    end)
+
+      if not is_binary(why) or String.trim(why) == "",
+        do: raise(ArgumentError, "last_wins: gives no reason for #{inspect(name)}")
+    end
+  end
+
+  # the folder with all that the pages are made of, `assets` of `assets/lib/screens`
+  defp pages do
+    out = Mix.Project.config()[:ash_live_vue][:out] || "assets"
+    out |> Path.split() |> hd()
   end
 
   # what came of the inputs that got through alone, or why none did
@@ -211,6 +288,99 @@ defmodule AshLiveVue.AtOnce do
     end
   end
 
+  ## two edits that differ
+
+  # {what was tried, the lost ones}
+  defp edits(act, [%{input: base} | _], all) do
+    if Act.action(act).type in [:destroy, :read] do
+      {[], []}
+    else
+      optional = for {key, false} <- keys(act, all), do: key
+
+      one = if all.last_wins[act.name], do: [], else: for({key, _} <- keys(act, all), do: [key])
+      two = for {key, other} <- Enum.zip(optional, Enum.drop(optional, 1)), do: [key, other]
+
+      found = for keys <- one ++ two, found = pair(act, base, keys, all), do: {keys, found}
+      tried = for {keys, _} <- found, do: Enum.join(keys, " + ")
+      {tried, for({_, %{} = lost} <- found, do: lost)}
+    end
+  end
+
+  defp edits(_act, _why, _all), do: {[], []}
+
+  # the inputs to change, with whether the action asks for them
+  defp keys(act, all) do
+    fields = if act.name in all.guarded, do: for(f <- Was.fields(act), do: f.name), else: []
+    inputs = Act.inputs(act)
+    rules = BothSides.Ash.form(act.resource, act.action, for(i <- inputs, do: i.name))
+
+    if(Act.record?(act), do: [{"id", true}], else: []) ++
+      for i <- inputs, i.name not in fields, rules[i.name].type != :boolean do
+        {Act.camel(i.name), rules[i.name].required}
+      end
+  end
+
+  # nil: there are no two such calls that get through alone and leave something else
+  defp pair(act, base, keys, all) do
+    others = fn key -> Map.drop(base, keys -- [key]) end
+
+    found =
+      case keys do
+        [key] -> act |> calls(key, base, all) |> Enum.take(2)
+        [key, other] -> for k <- [key, other], do: act |> calls(k, others.(k), all) |> Enum.at(0)
+      end
+
+    with [{one, first}, {two, second}] when first != second <- found,
+         {:ok, again} <- left(act, one, all),
+         {:ok, both} <- together(act, one, two, all) do
+      case Edits.lost(all.before, %{first: first, again: again, second: second, both: both}) do
+        nil -> :kept
+        {who, where} -> %{inputs: [one, two], lost: who, where: where}
+      end
+    else
+      :refused -> :kept
+      _nothing_to_compare -> nil
+    end
+  end
+
+  # {input, the rows it leaves} for other values of this key that do change something
+  defp calls(act, key, base, all) do
+    1..@tries
+    |> Stream.map(fn i ->
+      :rand.seed(:exsss, :erlang.phash2({act.name, key, i}, 4_294_967_296))
+      (Step.input(act, all.seen, all) || %{})[key]
+    end)
+    |> Stream.reject(&is_nil/1)
+    |> Stream.uniq()
+    |> Stream.flat_map(fn value ->
+      input = Map.put(base, key, value)
+
+      case left(act, input, all) do
+        {:ok, rows} when rows != all.before -> [{input, rows}]
+        _ -> []
+      end
+    end)
+  end
+
+  defp left(act, input, %{copy: copy} = all) do
+    call = fn -> call(act, input, all) end
+    reply = call |> alone(all.timeout) |> ended!("one call of", act, input, all)
+    rows = if ok?(reply), do: {:ok, Edits.rows(copy, all.ids)}, else: :error
+    Copy.reset(copy)
+    rows
+  end
+
+  defp together(act, one, two, %{copy: copy} = all) do
+    calls = for input <- [one, two], do: fn -> call(act, input, all) end
+
+    replies =
+      copy |> Gate.run(calls, all.timeout) |> ended!("two calls at once of", act, one, all)
+
+    rows = if Enum.all?(replies, &ok?/1), do: {:ok, Edits.rows(copy, all.ids)}, else: :refused
+    Copy.reset(copy)
+    rows
+  end
+
   defp alone(call, timeout) do
     task = Task.async(call)
 
@@ -253,9 +423,15 @@ defmodule AshLiveVue.AtOnce do
 
   ## what is said
 
-  defp summary(acts) do
+  defp summary(tried) do
+    acts = for {act, found, _edits} <- tried, do: {act, found}
     races = for {act, [_ | _] = found} <- acts, race = Enum.find(found, &race?/1), do: {act, race}
-    if races != [], do: raise(ExUnit.AssertionError, message: report(races))
+    lost = for {act, _, {_, [lost | _]}} <- tried, do: {act, lost}
+
+    if races != [] or lost != [] do
+      said = [if(races != [], do: report(races)), if(lost != [], do: report_lost(lost))]
+      raise ExUnit.AssertionError, message: said |> Enum.reject(&is_nil/1) |> Enum.join("\n")
+    end
 
     calls =
       for {act, [_ | _] = found} <- acts, into: %{} do
@@ -272,7 +448,8 @@ defmodule AshLiveVue.AtOnce do
             Enum.map_join(untested, "\n", fn {name, why} -> "  #{inspect(name)}: #{why}" end)
     end
 
-    %{calls: calls, untested: untested}
+    edits = for {act, _, {[_ | _] = keys, _}} <- tried, into: %{}, do: {act.name, keys}
+    %{calls: calls, edits: edits, untested: untested}
   end
 
   defp race?(%{in_turn: in_turn, at_once: at_once}), do: at_once > in_turn
@@ -293,11 +470,34 @@ defmodule AshLiveVue.AtOnce do
     """
   end
 
-  defp race({act, race}) do
-    action = "#{act.resource |> Module.split() |> List.last()}.#{act.action}"
-
+  defp report_lost(lost) do
     """
-      act #{inspect(act.name)} (#{action}) with #{show(race.input)}
+    of two different edits at once one is lost, and nobody is told:
+
+    #{Enum.map_join(lost, "\n", &lost/1)}
+    One of the two has to be refused, or both kept:
+
+      * a form that edits a record: `useEdit(act.name, ...)` in the page, the second is refused
+      * a part of a document that is written back whole: `change get_and_lock_for_update()` first
+      * one value, and the last one is to win: say so and why, `last_wins: [name: "..."]`
+
+    See "Two different edits" in AshLiveVue.AtOnce.
+    """
+  end
+
+  defp lost({act, %{inputs: [one, two], lost: who, where: where}}) do
+    """
+      act #{inspect(act.name)} (#{action(act)}): both are told it is saved, and the #{who} is lost in #{where}
+        #{show(one)}
+        #{show(two)}
+    """
+  end
+
+  defp action(act), do: "#{act.resource |> Module.split() |> List.last()}.#{act.action}"
+
+  defp race({act, race}) do
+    """
+      act #{inspect(act.name)} (#{action(act)}) with #{show(race.input)}
         one after another: #{race.in_turn} of #{race.times} carried out, then #{inspect(race.refusal)}
         at once:           #{race.at_once} of #{race.times} carried out
     """

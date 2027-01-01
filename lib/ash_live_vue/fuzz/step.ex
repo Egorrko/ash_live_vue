@@ -115,7 +115,8 @@ defmodule AshLiveVue.Fuzz.Step do
     }
   end
 
-  defp call(act, input, socket) do
+  @doc "What the page sends for the act."
+  def call(act, input, socket) do
     # of the call, not of the seed: an answer that is kept is not for another run
     id = Ecto.UUID.generate()
     call = %{"act" => to_string(act.name), "id" => id, "input" => input}

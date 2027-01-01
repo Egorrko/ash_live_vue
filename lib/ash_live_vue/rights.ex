@@ -98,6 +98,21 @@ defmodule AshLiveVue.Rights do
     * with `records:`, an address has an id and there is no other record to try in its place, or a
       `data` shows records and `records:` names none of them
 
+  ## A right taken away from an open page
+
+  The table opens each page anew. A page that was open before is the other half:
+
+      test "who is taken off the list is out at once", ctx do
+        AshLiveVue.Rights.taken_away!(
+          open: fn _screen -> live(log_in(ctx.member), ~p"/lists/#{ctx.home}") end,
+          take: fn -> Ash.destroy!(ctx.membership, authorize?: false) end,
+          records: [home: ctx.home, milk: ctx.milk],
+          acts: %{MyAppWeb.ListLive => [add_item: %{title: "x"}, delete_item: %{id: ctx.milk.id}]}
+        )
+      end
+
+  See `taken_away!/1`.
+
   ## What it does not see
 
   A screen that is not named: that is for `every_screen!/1`. What a page shows beside the props of its
@@ -113,9 +128,9 @@ defmodule AshLiveVue.Rights do
   Without `records:` the table is what it was, and its file stays as it is. With it the first line and
   the lines of `open`, of the props and of the other ids are new: `RIGHTS=update` once, and read them.
   """
-  alias AshLiveVue.{Act, Deaths, Mistake, Upload}
+  alias AshLiveVue.{Act, Checked, Deaths, Fuzz, Mistake, Upload}
   alias AshLiveVue.Fuzz.Records
-  alias AshLiveVue.Rights.{Screens, Seen}
+  alias AshLiveVue.Rights.{Screens, Seen, Taken}
 
   @sent_away [:redirect, :live_redirect]
 
@@ -143,8 +158,13 @@ defmodule AshLiveVue.Rights do
     text = Enum.join([if(given.known, do: @with_records, else: @acts_alone) | parts], "\n")
 
     case List.flatten(problems) do
-      [] -> compare!(path, text)
-      problems -> flunk(problems(problems, diff(read(path), text, :all)))
+      [] ->
+        compare!(path, text)
+        for {screen, _examples} <- examples, do: Checked.mark(:rights, screen)
+        :ok
+
+      problems ->
+        flunk(problems(problems, diff(read(path), text, :all)))
     end
   end
 
@@ -169,7 +189,43 @@ defmodule AshLiveVue.Rights do
     end
   end
 
-  defp known!(opts) do
+  @doc """
+  Opens each screen of `:acts` as one person, takes a right from them while the page is open, and fails
+  when
+
+    * an act that they could call before is still carried out. It is called through the open page, so a
+      hook of the screen counts as well as a policy
+    * a record of `:records`, or a field of it, that a page opened anew does not give them, is still on
+      the open page a moment after, or comes to it when it reads its data again
+    * there was nothing to lose: nobody knows then whether the test tries what it should
+
+    * `:open` - screen -> what `live/2` gives, as the person who has the right
+    * `:take` - takes it away, by the action of the application: a screen hears of that one. Each screen
+      starts from what the test has made, so it is called once for each
+    * `:records` - as in `check!/2`: what they see by this right
+    * `:acts` - as in `check!/2`. An act that the person could not call before says nothing and is passed by
+    * `:still` - `%{screen => [act: "why they may go on with it"]}`
+
+  What is mended where it is red: an act whose policy reads the actor's own field (a role) needs
+  `actor: &fresh_user/1`, a loader the same; a resource that gives the right (the membership) belongs into
+  `on:` of the data.
+
+  What a page shows is known by `:records` alone, in the props of its Vue components. Not seen: an event of the
+  screen's own, `state`, a `run`, answers of acts.
+  """
+  @spec taken_away!(keyword()) :: :ok
+  def taken_away!(opts) do
+    opts = Keyword.validate!(opts, [:open, :take, :records, :acts, still: %{}])
+    for key <- [:open, :take, :records, :acts], do: Keyword.fetch!(opts, key)
+
+    case Taken.problems(Map.put(Map.new(opts), :known, known!(opts))) do
+      [] -> :ok
+      problems -> flunk(Taken.said(problems))
+    end
+  end
+
+  @doc false
+  def known!(opts) do
     with records when records != nil <- opts[:records],
          {:error, text} <- Seen.known(records) do
       flunk(text)
@@ -389,7 +445,8 @@ defmodule AshLiveVue.Rights do
         do: to_string(id)
   end
 
-  defp example(example, who), do: if(is_function(example), do: example.(who), else: example)
+  @doc false
+  def example(example, who), do: if(is_function(example), do: example.(who), else: example)
 
   # the first example is right for its own record: what else is wrong with another says nothing
   defp only_rights(cells),
@@ -398,11 +455,13 @@ defmodule AshLiveVue.Rights do
   ## the examples
 
   # one example, or several with their names
-  defp cases([{_label, _example} | _] = cases), do: cases
-  defp cases(example) when is_map(example) or is_function(example, 1), do: [{nil, example}]
-  defp cases(_none), do: []
+  @doc false
+  def cases([{_label, _example} | _] = cases), do: cases
+  def cases(example) when is_map(example) or is_function(example, 1), do: [{nil, example}]
+  def cases(_none), do: []
 
-  defp given(screen, names, examples) do
+  @doc false
+  def given(screen, names, examples) do
     given = Keyword.keys(examples)
 
     for(name <- names, cases(examples[name]) == [], do: no_example(screen, name)) ++
@@ -432,7 +491,8 @@ defmodule AshLiveVue.Rights do
       Enum.map(Act.inputs(act), &Act.camel(&1.name)) ++ Enum.map(files(act), &to_string/1)
   end
 
-  defp files(act), do: act.opts[:files] || []
+  @doc false
+  def files(act), do: act.opts[:files] || []
 
   ## the screen as a person has it: its on_mount, its mount, its data
 
@@ -476,7 +536,7 @@ defmodule AshLiveVue.Rights do
     do: {:raised, "open: gave #{inspect(other, limit: 5)}, not what `live/2` gives"}
 
   defp asked(view, deaths, props?) do
-    case settled(view) do
+    case Fuzz.settled(view, 5_000) do
       html when is_binary(html) ->
         assigns = :sys.get_state(view.pid).socket.assigns
         # an open page would read what an act has changed for a moment
@@ -499,23 +559,16 @@ defmodule AshLiveVue.Rights do
       :erlang.raise(:exit, why, __STACKTRACE__)
   end
 
-  # a task that is done may start others: the `:async` data after the one that loads the screen
-  # A page that never rests (a clock) is taken as it is after a few.
-  defp settled(view, before \\ nil, left \\ 10) do
-    case Phoenix.LiveViewTest.render_async(view, 5_000) do
-      html when is_binary(html) and html != before and left > 0 -> settled(view, html, left - 1)
-      settled_or_left -> settled_or_left
-    end
-  end
-
-  defp died(:exit, {:shutdown, {kind, _to}}, _stack) when kind in @sent_away, do: :sent_away
+  @doc false
+  # what a screen died of: `:sent_away`, or `{:raised, text}`
+  def died(:exit, {:shutdown, {kind, _to}}, _stack) when kind in @sent_away, do: :sent_away
   # the exit of a call: what the other process died of, then the call
-  defp died(:exit, {reason, {_module, _fun, _args}}, stack), do: died(:exit, reason, stack)
+  def died(:exit, {reason, {_module, _fun, _args}}, stack), do: died(:exit, reason, stack)
 
-  defp died(:exit, {error, [_ | _] = stack}, _stack) when is_exception(error),
+  def died(:exit, {error, [_ | _] = stack}, _stack) when is_exception(error),
     do: died(:error, error, stack)
 
-  defp died(kind, reason, stack) do
+  def died(kind, reason, stack) do
     error = if kind == :error, do: Exception.normalize(:error, reason, stack), else: reason
 
     # an error that Phoenix answers with one of these is a page that sends away
@@ -531,11 +584,12 @@ defmodule AshLiveVue.Rights do
 
   ## one call
 
+  @doc false
   # a cell of the table, or {:wrong, why the example says nothing}
-  defp cell(_act, _example, _swap, _who, :sent_away), do: "no page"
-  defp cell(_act, _example, _swap, _who, {:raised, _text}), do: "?"
+  def cell(_act, _example, _swap, _who, :sent_away), do: "no page"
+  def cell(_act, _example, _swap, _who, {:raised, _text}), do: "?"
 
-  defp cell(act, example, swap, who, {:ok, %{assigns: assigns}}) do
+  def cell(act, example, swap, who, {:ok, %{assigns: assigns}}) do
     {files, input} = example |> example(who) |> Map.split(files(act))
     # as over the wire
     input = input |> Jason.encode!() |> Jason.decode!()
@@ -751,5 +805,6 @@ defmodule AshLiveVue.Rights do
   defp lines(part),
     do: String.split(part, "\n", trim: true) |> then(&if(&1 == [], do: [""], else: &1))
 
-  defp flunk(text), do: raise(ExUnit.AssertionError, message: text)
+  @doc false
+  def flunk(text), do: raise(ExUnit.AssertionError, message: text)
 end

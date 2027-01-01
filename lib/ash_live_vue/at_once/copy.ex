@@ -10,6 +10,7 @@ defmodule AshLiveVue.AtOnce.Copy do
   defstruct [:repo, :pid, :from, :tables, :empty]
 
   @suffix "_at_once"
+  @ours "n.nspname NOT LIKE 'pg\\_%' AND n.nspname <> 'information_schema'"
   @event [:ash_live_vue, :at_once]
 
   @doc "The event of telemetry after each query in a copy."
@@ -68,6 +69,58 @@ defmodule AshLiveVue.AtOnce.Copy do
           end
         end)
     end)
+  end
+
+  @doc """
+  All that is in it now, `%{table => %{key => row}}`: the row as JSON has it, without what the database
+  makes of the other columns.
+  """
+  def rows(%{pid: pid, tables: tables}) do
+    tables = Enum.with_index(tables)
+
+    sql =
+      Enum.map_join(tables, " UNION ALL ", fn {{table, _, _}, i} ->
+        "SELECT #{i}, to_jsonb(alv_row)::text FROM ONLY #{table} AS alv_row"
+      end)
+
+    found = if tables == [], do: [], else: SQL.query!(pid, sql, []).rows
+    found = Enum.group_by(found, &hd/1, &List.last/1)
+    keys = keys(pid)
+
+    for {{table, columns, _}, i} <- tables, into: %{} do
+      rows =
+        for {text, n} <- Enum.with_index(found[i] || []), into: %{} do
+          row = text |> Jason.decode!() |> Map.take(Enum.map(columns, &unquoted/1))
+          # one without a primary key is known by its place alone
+          {if(key = keys[table], do: Map.take(row, key), else: n), row}
+        end
+
+      {String.replace_prefix(table, "public.", ""), rows}
+    end
+  end
+
+  # `read/1` names the columns as SQL wants them
+  defp unquoted(~s(") <> name),
+    do: name |> String.slice(0..-2//1) |> String.replace(~s(""), ~s("))
+
+  defp unquoted(name), do: name
+
+  defp keys(pid) do
+    %{rows: rows} =
+      SQL.query!(
+        pid,
+        """
+        SELECT format('%I.%I', n.nspname, c.relname), array_agg(a.attname::text)
+          FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid
+          JOIN pg_namespace n ON n.oid = c.relnamespace
+          JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = ANY(i.indkey)
+          WHERE i.indisprimary AND #{@ours}
+          GROUP BY 1
+        """,
+        []
+      )
+
+    Map.new(rows, fn [table, columns] -> {table, columns} end)
   end
 
   # in a transaction. The rows are right as they are: no trigger, no order of the foreign keys, neither
@@ -195,7 +248,6 @@ defmodule AshLiveVue.AtOnce.Copy do
     """
   end
 
-  @ours "n.nspname NOT LIKE 'pg\\_%' AND n.nspname <> 'information_schema'"
   @of_extension "SELECT 1 FROM pg_depend e WHERE e.deptype = 'e' AND e.objid ="
 
   # all that decides whether a row is taken

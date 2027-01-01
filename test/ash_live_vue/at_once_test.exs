@@ -48,6 +48,15 @@ defmodule AshLiveVue.AtOnceTest do
     act :delete, Tool, :destroy
   end
 
+  defmodule Edited do
+    use Screen
+    act :rename, Tool, :rename
+    act :rename_same, Tool, :rename_same
+    act :write, Tool, :write
+    act :write_locked, Tool, :write_locked
+    act :edit, Tool, :edit
+  end
+
   defmodule Options do
     use Screen
     act :loose, Grant, :grant, once: true, add: &%{tool_id: hd(&1.tools).id}, hide: [:tool_id]
@@ -142,6 +151,7 @@ defmodule AshLiveVue.AtOnceTest do
 
     assert found == %{
              untested: %{},
+             edits: %{add: ["text"], add_of_five: ["text"], create: ["name"], grant: ["person"]},
              calls: %{
                grant: one,
                take_if_free: one,
@@ -197,5 +207,74 @@ defmodule AshLiveVue.AtOnceTest do
     Repo.query!("CREATE UNIQUE INDEX only_here ON tools_grants (tool_id)")
     error = assert_raise RuntimeError, fn -> check(ctx, Loose) end
     assert error.message =~ "CREATE UNIQUE INDEX only_here"
+  end
+
+  describe "two different edits at once:" do
+    test "the last one wins and the first is told it is saved", ctx do
+      message = fault(ctx, Edited, except: [:rename_same, :write, :write_locked, :edit])
+      assert message =~ "act :rename (Tool.rename): both are told it is saved, and the "
+      assert message =~ "is lost in tools_tools.name"
+      assert message =~ ~s(last_wins: [name: "..."])
+    end
+
+    test "a part of a document is lost with the document written over it", ctx do
+      opts = [
+        except: [:rename, :rename_same, :write_locked, :edit],
+        last_wins: [write: "a draft"]
+      ]
+
+      # a reason for the last of two titles is none for a title lost to a text
+      message = fault(ctx, Edited, opts)
+      assert message =~ "act :write (Tool.write): both are told it is saved"
+      assert message =~ "is lost in tools_tools.page"
+      assert message =~ ~r/"title" => .*\n.*"text" => |"text" => .*\n.*"title" => /
+    end
+
+    test "refused, kept both, or said to be meant", ctx do
+      why = "the last word is the right one"
+
+      found =
+        check(ctx, Edited,
+          except: [:write],
+          values: %{rename_same: %{version: [0]}},
+          last_wins: [rename: why, edit: why, write_locked: why]
+        )
+
+      assert found.edits == %{
+               rename_same: ["name"],
+               edit: ["name + place"],
+               write_locked: ["title + text"]
+             }
+    end
+
+    test "an act that a page gives to useEdit is guarded there", ctx do
+      pages = Path.join(System.tmp_dir!(), "alv_pages_#{System.unique_integer([:positive])}")
+      File.mkdir_p!(Path.join(pages, "vue"))
+      on_exit(fn -> File.rm_rf!(pages) end)
+
+      File.write!(
+        Path.join(pages, "vue/Tools.vue"),
+        "const form = useEdit(act.rename, () => tool)"
+      )
+
+      only = [except: [:rename_same, :write, :write_locked, :edit], pages: pages]
+      assert check(ctx, Edited, only).edits == %{}
+
+      File.write!(
+        Path.join(pages, "vue/Tools.vue"),
+        "act.rename({ id, name }, { was: { name: [tool.name] } })"
+      )
+
+      assert check(ctx, Edited, only).edits == %{}
+
+      File.write!(Path.join(pages, "vue/Tools.vue"), "useEdit(act.rename_same, () => tool)")
+      assert fault(ctx, Edited, only) =~ "act :rename (Tool.rename)"
+    end
+
+    test "a reason is given, for an act that there is", ctx do
+      for {given, said} <- [{[rename: " "], "no reason for :rename"}, {[renam: "x"], "no act of"}] do
+        assert_raise ArgumentError, ~r/#{said}/, fn -> check(ctx, Edited, last_wins: given) end
+      end
+    end
   end
 end

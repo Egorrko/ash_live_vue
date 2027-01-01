@@ -28,7 +28,8 @@ defmodule AshLiveVue.Rights.Screens do
       Enum.flat_map(except, &exception(&1, screens, named, app))
   end
 
-  defp screens(app) do
+  @doc "The modules of the application with `use AshLiveVue`."
+  def screens(app) do
     Application.load(app)
 
     for module <- Application.spec(app, :modules) || [],

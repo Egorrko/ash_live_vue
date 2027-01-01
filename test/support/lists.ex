@@ -16,6 +16,8 @@ defmodule Lists do
 
   def plant(mistake), do: :persistent_term.put(__MODULE__, mistake)
   def heal, do: :persistent_term.erase(__MODULE__)
+  # the resources that data hears of: who is on a list decides what is read
+  def on(resource), do: if(planted?(:deaf), do: [resource], else: [resource, Member])
   def planted?(mistake), do: :persistent_term.get(__MODULE__, nil) == mistake
 
   def user(name) do
@@ -69,6 +71,18 @@ defmodule Lists.Planted do
 
   @impl true
   def match?(_actor, _context, opts), do: Lists.planted?(opts[:mistake])
+end
+
+defmodule Lists.AtMount do
+  @moduledoc "Planted: whoever was on a list when the page was opened may go on, as a role kept in the actor does."
+  use Ash.Policy.SimpleCheck
+
+  @impl true
+  def describe(_opts), do: "on a list at the mount"
+
+  @impl true
+  def match?(actor, _context, _opts),
+    do: Lists.planted?(:old_actor) and match?(%{__metadata__: %{lists: [_ | _]}}, actor)
 end
 
 defmodule Lists.OnList do
@@ -164,7 +178,10 @@ end
 
 defmodule Lists.Member do
   @moduledoc false
-  use Ash.Resource, domain: Lists, data_layer: AshPostgres.DataLayer
+  use Ash.Resource,
+    domain: Lists,
+    data_layer: AshPostgres.DataLayer,
+    notifiers: [AshLiveVue.Notifier]
 
   postgres do
     table "lists_members"
@@ -172,7 +189,7 @@ defmodule Lists.Member do
   end
 
   actions do
-    defaults [:read]
+    defaults [:read, :destroy]
     create :seed, accept: [:list_id, :user_id]
   end
 
@@ -218,6 +235,7 @@ defmodule Lists.Item do
 
   policies do
     policy action_type([:read, :destroy]) do
+      authorize_if Lists.AtMount
       authorize_if {Lists.Planted, mistake: :open_policy}
       authorize_if relates_to_actor_via([:list, :owner])
       authorize_if relates_to_actor_via([:list, :members, :user])
@@ -246,6 +264,8 @@ defmodule Lists.Login do
   def on_mount(:default, _params, session, socket) do
     if id = session["user"] do
       user = Ash.get!(Lists.User, id, authorize?: false)
+      on = for m <- Ash.read!(Lists.Member, authorize?: false), m.user_id == id, do: m.list_id
+      user = Ash.Resource.put_metadata(user, :lists, on)
       {:cont, Phoenix.Component.assign(socket, :current_user, user)}
     else
       {:halt, redirect(socket, to: "/login")}
@@ -301,8 +321,8 @@ defmodule Lists.ListLive do
 
   on_mount Lists.Login
 
-  data :list, &__MODULE__.list/1, on: [List]
-  data :items, &__MODULE__.items/1, on: [Item]
+  data :list, &__MODULE__.list/1, on: Lists.on(List)
+  data :items, &__MODULE__.items/1, on: Lists.on(Item)
 
   act :rename_list, List, :rename, instant: true
   act :add_item, Item, :add
@@ -359,11 +379,11 @@ defmodule Lists.LogLive do
   state :offset, 0
 
   data :page, &__MODULE__.page/1,
-    on: [Item, :offset],
+    on: [:offset | Lists.on(Item)],
     async: true,
     loading: &__MODULE__.nothing/1
 
-  data :count, &__MODULE__.count/1, on: [Item]
+  data :count, &__MODULE__.count/1, on: Lists.on(Item)
   act :delete_item, Item, :destroy
 
   def mount(_params, _session, socket) do
