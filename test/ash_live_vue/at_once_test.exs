@@ -57,6 +57,11 @@ defmodule AshLiveVue.AtOnceTest do
     act :edit, Tool, :edit
   end
 
+  defmodule EditedByParts do
+    use Screen
+    act :edit_same, Tool, :edit_same
+  end
+
   defmodule Options do
     use Screen
     act :loose, Grant, :grant, once: true, add: &%{tool_id: hd(&1.tools).id}, hide: [:tool_id]
@@ -245,6 +250,21 @@ defmodule AshLiveVue.AtOnceTest do
                edit: ["name + place"],
                write_locked: ["title + text"]
              }
+    end
+
+    test "three inputs that may be left out, with a reason for the last one and without", ctx do
+      opts = [values: %{edit_same: %{version: [0]}}]
+      pairs = ["name + place", "place + status"]
+
+      assert %{edits: %{edit_same: tried}} = check(ctx, EditedByParts, opts)
+      assert pairs -- tried == []
+      assert "name" in tried
+      refute "name + status" in tried
+
+      # one input is not asked about then, so each goes with every other
+      opts = [last_wins: [edit_same: "the last word is the right one"]] ++ opts
+      assert %{edits: %{edit_same: tried}} = check(ctx, EditedByParts, opts)
+      assert Enum.sort(tried) == Enum.sort(["name + status" | pairs])
     end
 
     test "an act that a page gives to useEdit is guarded there", ctx do

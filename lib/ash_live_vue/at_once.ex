@@ -186,6 +186,8 @@ defmodule AshLiveVue.AtOnce do
 
     names = view.module.__ash_screen__().acts
     last_wins!(opts.last_wins, names, view.module)
+    # given as a list or as a map, asked by the name of an act
+    opts = %{opts | last_wins: Map.new(opts.last_wins)}
 
     acts =
       for name <- names, name not in opts.except, do: view.module.__ash_act__(to_string(name))

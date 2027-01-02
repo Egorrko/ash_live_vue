@@ -152,6 +152,14 @@ defmodule Tools.Tool do
       change atomic_update(:version, expr(version + 1))
     end
 
+    # three inputs a person may leave out
+    update :edit_same do
+      accept [:name, :place, :status]
+      argument :version, :integer, allow_nil?: false
+      change filter(expr(version == ^arg(:version)))
+      change atomic_update(:version, expr(version + 1))
+    end
+
     # the document as it was read, with one part changed
     update :write do
       accept []
